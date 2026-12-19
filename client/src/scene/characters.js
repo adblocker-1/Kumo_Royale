@@ -10,6 +10,7 @@ import { mesh, addOutline, toon, getSoftGradientMap, canvasTexture, lighten, dar
 import { BOLT_TIME, boltPhase, createWeaponMesh, holdOf, poseBolt, weaponModelEpoch } from './weapons.js';
 import { reloadPose, reloadState, resetReload } from './reload.js';
 import { getCharacter } from '../../../shared/characters.js';
+import { skinnedCharacter } from '../../../shared/skins.js';
 import { WEAPON_IDS } from '../../../shared/weapons.js';
 import { FREEFALL_SPEED, CLIMB_CYCLE } from '../../../shared/constants.js';
 
@@ -696,8 +697,10 @@ const SEATED_LEGS = [1.4, -0.8, 0.08];
 const SEATED_LEGS_LOW = [1.55, -0.2, 0.06];
 
 export class CharacterModel {
-  constructor(characterId, { name = '', isBot = false, nameTag = true } = {}) {
-    this.def = getCharacter(characterId);
+  // skin / weaponSkin: Skins aus shared/skins.js (Kleidungsfarben bzw. Lackierung aller Waffen)
+  constructor(characterId, { name = '', isBot = false, nameTag = true, skin: outfitSkin = null, weaponSkin = null } = {}) {
+    this.def = skinnedCharacter(getCharacter(characterId), outfitSkin);
+    this.weaponSkin = weaponSkin;
     const c = this.def.colors;
     const fem = this.def.gender === 'f';
     const outfit = this.def.outfit;
@@ -1049,7 +1052,7 @@ export class CharacterModel {
     const key = id + rarity;
     let m = this.weaponMeshes.get(key);
     if (!m) {
-      m = createWeaponMesh(id, rarity);
+      m = createWeaponMesh(id, rarity, this.weaponSkin);
       m.traverse((o) => {
         if (o.isMesh && !o.userData.isOutline) {
           o.castShadow = true;

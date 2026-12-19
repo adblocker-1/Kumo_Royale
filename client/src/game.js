@@ -54,6 +54,9 @@ const ENGINE_RANGE = 80; // m: so weit hört man Motoren
 const MAX_ENGINES = 4; // gleichzeitig laufende Motorgeräusche
 const STEP_RANGE = 30; // m: so weit hört man Schritte anderer Figuren
 const CAM_FOLLOW_AFTER = 1200; // ms ohne Umsehen, dann dreht die Kamera hinter das Fahrzeug
+export const KILLCAM_SECONDS = 5; // so viele Sekunden vor dem Ausscheiden zeigt die Killcam
+const SNAPSHOT_KEEP = 200; // Snapshots im Puffer (~13 s bei 15/s): reicht für Killcam und deren Wiedergabe
+const REPLAY_FX = new Set(['t', 'm', 'h']); // in der Killcam erneut abgespielt: Schüsse, Hiebe, Treffer
 
 const escapeKey = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
@@ -250,7 +253,7 @@ export class Game {
       clearTimeout(this.rebuildTimer);
       this.rebuildTimer = setTimeout(() => {
         if (!this.menu || this.active) return;
-        const selected = this.menu.selected;
+        const selected = this.menu.selectedId;
         this.hideMenuScene();
         this.showMenuScene(selected);
       }, 350);
@@ -275,22 +278,40 @@ export class Game {
       this.camera.updateProjectionMatrix();
     }
     const menu=this.menu;
-    if (menu.selected === selectedId) return;
+    // Skins der Figur und der Waffe (Hauptmenü und Skin-Auswahl); weapon = gezeigte Waffe (Code wie im Snapshot)
+    const look = this.menuLook || {};
+    const key = `${selectedId}|${look.skin || ''}|${look.weaponSkin || ''}`;
+    if (menu.selected === key) {
+      menu.models.get(key).setWeapon(look.weapon || 0);
+      return;
+    }
+    const sameFigure = menu.selectedId === selectedId;
     if (menu.selected) menu.models.get(menu.selected).root.visible = false;
-    if (!menu.models.has(selectedId)) {
-      const model = new CharacterModel(selectedId, { nameTag: false });
+    if (!menu.models.has(key)) {
+      const model = new CharacterModel(selectedId, { nameTag: false, skin: look.skin, weaponSkin: look.weaponSkin });
       model.root.position.set(0, menu.world.heightAt(0, -5.6)+0.05, -5.6);
       model.shadow.visible = true;
       model.shadow.position.y = 0.012;
       model.shadow.material.opacity = 0.5;
-      model.setWeapon(0);
       this.scene.add(model.root);
-      menu.models.set(selectedId,model);
+      menu.models.set(key,model);
     }
-    menu.selected = selectedId;
-    menu.models.get(selectedId).root.visible = true;
-    menu.angle = -0.32;
-    menu.drag = 0;
+    menu.selected = key;
+    menu.selectedId = selectedId;
+    const model = menu.models.get(key);
+    model.root.visible = true;
+    model.setWeapon(look.weapon || 0);
+    // Nur ein Skin-Wechsel: Drehung beibehalten
+    if (!sameFigure) {
+      menu.angle = -0.32;
+      menu.drag = 0;
+    }
+  }
+
+  // Skins und gezeigte Waffe der Figur im Hauptmenü (Skin-Auswahl zeigt die Waffe in der Hand)
+  setMenuLook(look) {
+    this.menuLook = { ...look };
+    if (this.menu?.selectedId) this.showMenuScene(this.menu.selectedId);
   }
 
   inspectCharacter(delta, view) {
@@ -458,7 +479,7 @@ export class Game {
     this.players = new Map();
     for (const p of data.players) {
       const mate = this.mates.has(p.id);
-      const model = new CharacterModel(p.character, { name: p.name, isBot: p.bot, nameTag: p.id !== this.myId && !mate });
+      const model = new CharacterModel(p.character, { name: p.name, isBot: p.bot, nameTag: p.id !== this.myId && !mate, skin: p.skin?.[0], weaponSkin: p.skin?.[1] });
       this.scene.add(model.root);
       this.players.set(p.id, {
         ...p, model, alive: true, kills: 0, hp: 100, armor: 0, flags: FLAG.ALIVE | FLAG.GLIDING,
@@ -485,6 +506,8 @@ export class Game {
     this.lastKeys = 0;
 
     this.snapshots = [];
+    this.fxLog = []; // Schüsse, Hiebe und Treffer der letzten Sekunden (Killcam)
+    this.killcam = null;
     this.clock.reset();
     const mine = data.players.find((p) => p.id === this.myId);
     this.myStats = characterStats(mine?.character);
@@ -573,6 +596,10 @@ export class Game {
   }
 
   cleanup() {
+    if (this.killcam) {
+      this.killcam = null;
+      this.hud.killcam(null);
+    }
     if (this.players) {
       for (const p of this.players.values()) {
         p.model.dispose();
@@ -653,7 +680,12 @@ export class Game {
     for (const arr of common.v || []) vmap.set(arr[0], arr);
     this.snapshots.push({ t: common.t, players: map, vehicles: vmap });
     this.onVehicles(vmap);
-    if (this.snapshots.length > 40) this.snapshots.shift();
+    // Für die Killcam rund 13 s aufheben (15 Snapshots/s): 5 s vor dem Ausscheiden plus die Wiedergabezeit
+    if (this.snapshots.length > SNAPSHOT_KEEP) this.snapshots.shift();
+    if (common.fx) {
+      for (const f of common.fx) if (REPLAY_FX.has(f.k)) this.fxLog.push({ t: common.t, f });
+      while (this.fxLog.length && this.fxLog[0].t < common.t - 14) this.fxLog.shift();
+    }
     this.zone = common.z;
     this.aliveCount = common.a;
     this.aliveTeams = common.ta ?? common.a;
@@ -778,6 +810,8 @@ export class Game {
   }
 
   handleFx(f) {
+    // Killcam: Schüsse, Hiebe und Treffer kommen aus der Aufnahme (replayKillcamFx), nicht live
+    if (this.killcam && !this.replaying && REPLAY_FX.has(f.k)) return;
     if (f.k === 'dn' || f.k === 'rs' || f.k === 'rv') {
       this.handleTeamFx(f);
       return;
@@ -845,7 +879,8 @@ export class Game {
         this.effects.impact(to, f.h === 3 ? '#ffd36b' : '#fff2b0', 3);
         this.effects.star(to, '#fff6c8', 0.5);
       }
-      if (f.s === this.myId || !p || !p.inView) return; // eigene Schüsse lokal dargestellt; unsichtbare Schützen ohne Leuchtspur
+      // Eigene Schüsse lokal dargestellt; unsichtbare Schützen ohne Leuchtspur. Killcam: alles aus der Aufnahme
+      if (!p || (!this.replaying && (f.s === this.myId || !p.inView)) || (this.replaying && !p.model.root.visible && this.specFp !== p)) return;
       // Beim Zuschauen in der Ich-Sicht kommt der Schuss aus der Mündung des Waffenbilds (die Figur ist ausgeblendet)
       const vm = this.specVm(p);
       const from = vm ? viewPointToWorld(vm, vm.muzzle, this.camera) : p.model.muzzleWorldPosition(new THREE.Vector3());
@@ -873,24 +908,24 @@ export class Game {
       if (f.s !== this.myId && p && p.inView) this.airJumpPuff(p, this.camera.position.distanceTo(p.pos));
     } else if (f.k === 'm') {
       const p = this.players.get(f.s);
-      if (p && f.s !== this.myId) {
+      if (p && (f.s !== this.myId || this.replaying)) {
         p.model.swing();
         this.sfx.shotAt('blade', p.pos.x, p.pos.z);
       }
     } else if (f.k === 'h') {
       const v = this.players.get(f.v);
-      if (v && (v.inView || f.v === this.myId)) {
+      if (v && (v.inView || f.v === this.myId || this.replaying)) {
         v.model.flashHit();
         const hitPos = this.tmpV.copy(v.pos).add(new THREE.Vector3(0, f.hs ? 1.7 : 1.2, 0));
         this.effects.star(hitPos, f.hs ? '#ffe27a' : '#ffffff', f.hs ? 1.6 : 1.15);
         this.effects.impact(hitPos, '#ff7aa8', 4);
       }
-      if (f.v === this.myId) {
+      if (f.v === this.myId && !this.replaying) {
         this.hud.damageFlash();
         this.sfx.hurt();
         this.trauma = Math.min(1, this.trauma + 0.3 + Math.min(0.4, f.d / 120));
       }
-      if (f.a === this.myId && v) {
+      if (f.a === this.myId && v && !this.replaying) {
         this.hud.hitmarker(!!f.hs);
         this.sfx.hit(!!f.hs);
         const sp = this.tmpV.copy(v.pos).add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 2.1, 0)).project(this.camera);
@@ -1223,7 +1258,7 @@ export class Game {
   onFeed(feed) {
     if (!this.active || feed.down) return; // Niederschlagen ist noch kein Ausscheiden
     if (feed.victimId === this.myId) this.killerId = feed.killerId;
-    if (this.spectateId === feed.victimId) {
+    if (this.spectateId === feed.victimId && !this.killcam) {
       // Im Team zuerst einem anderen Teammitglied zuschauen
       const mate = this.aliveMate(feed.victimId);
       this.spectateId = mate ? mate.id : feed.killerId && this.players.get(feed.killerId)?.alive ? feed.killerId : null;
@@ -1264,6 +1299,7 @@ export class Game {
   // Letzte Person übrig: alles läuft in Zeitlupe weiter, die Steuerung bleibt aktiv
   onFinale(data) {
     if (!this.active) return;
+    this.endKillcam();
     this.finale = data;
     this.timeScale = data.scale;
     this.prediction.timeScale = data.scale;
@@ -1272,6 +1308,7 @@ export class Game {
   }
 
   onMatchEnd() {
+    this.endKillcam();
     this.ended = true;
     this.setMapOpen(false);
     this.timeScale = 1;
@@ -1289,7 +1326,8 @@ export class Game {
 
   onClick() {
     if (!this.active || this.ended) return;
-    if (!this.myAlive) this.nextSpectate();
+    if (this.killcam) this.endKillcam(); // Klick überspringt die Killcam
+    else if (!this.myAlive) this.nextSpectate();
   }
 
   nextSpectate() {
@@ -1575,6 +1613,68 @@ export class Game {
     }
   }
 
+  // Darstellungszeit für Figuren und Fahrzeuge: normal kurz hinter dem Server, in der Killcam die Sekunden vor dem Ausscheiden
+  viewTime() {
+    const now = performance.now() / 1000;
+    const K = this.killcam;
+    if (!K) return this.clock.renderTime(now);
+    const t = K.from + (now - K.wall0);
+    if (t > K.to) {
+      this.endKillcam();
+      return this.clock.renderTime(now);
+    }
+    return t;
+  }
+
+  // Wird die Figur gerade lebend gezeigt? (In der Killcam zählt der Stand in der Aufnahme)
+  shownAlive(p) {
+    return !!p && (this.killcam ? !!p.shownAlive : p.alive);
+  }
+
+  // ---------- Killcam ----------
+
+  // Nach dem Ausscheiden durch eine andere Figur: die letzten Sekunden aus ihren Augen noch einmal zeigen.
+  // d = Daten aus "eliminated" (killer, t). Liefert true, wenn die Aufnahme reicht und die Killcam läuft.
+  startKillcam(d) {
+    const k = d?.killer;
+    if (!this.active || this.ended || !k || k.id === this.myId || !this.snapshots.length) return false;
+    const end = Math.min(d.t ?? Infinity, this.snapshots[this.snapshots.length - 1].t);
+    const first = this.snapshots.find((sn) => sn.t >= end - KILLCAM_SECONDS && sn.players.has(k.id));
+    if (!first || end - first.t < 1.2) return false; // Die Figur war vorher (fast) nicht zu sehen
+    this.killcam = { killerId: k.id, info: k, from: first.t, to: end + 0.35, wall0: performance.now() / 1000, fxAt: first.t };
+    this.spectateId = k.id;
+    this.headT = 0;
+    this.hud.killcam(k, this.players.get(k.id)?.character);
+    return true;
+  }
+
+  endKillcam() {
+    if (!this.killcam) return;
+    this.killcam = null;
+    this.hud.killcam(null);
+    // Danach wie gewohnt zuschauen: Teammitglied, sonst die Figur, die ausgeschaltet hat (falls sie noch lebt)
+    const mate = this.aliveMate();
+    const killer = this.players.get(this.killerId);
+    this.spectateId = mate ? mate.id : killer && killer.alive ? killer.id : null;
+    for (const p of this.players.values()) p.shownAlive = p.alive;
+  }
+
+  // Aufgezeichnete Schüsse, Hiebe und Treffer zur Zeit der Killcam abspielen
+  replayKillcamFx(t) {
+    const K = this.killcam;
+    if (!K) return;
+    this.replaying = true;
+    try {
+      for (const e of this.fxLog) {
+        if (e.t <= K.fxAt || e.t > t) continue;
+        this.handleFx(e.f);
+      }
+    } finally {
+      this.replaying = false;
+    }
+    K.fxAt = Math.max(K.fxAt, t);
+  }
+
   interpolated(id, renderT) {
     const pair = pickSnapshots(this.snapshots, renderT);
     if (!pair) return null;
@@ -1618,7 +1718,7 @@ export class Game {
   // Fahrzeuge bewegen (eigenes aus der Vorhersage, fremde interpoliert), Rauch, Motorgeräusche
   updateVehicles(dt, realDt) {
     if (!this.vehicles?.size) return;
-    const renderT = this.clock.renderTime(performance.now() / 1000);
+    const renderT = this.viewTime();
     const D = this.myAlive ? this.local?.drive : null;
     const rideId = this.myAlive ? this.local?.passenger?.id : 0;
     const cam = this.camera.position;
@@ -1706,7 +1806,8 @@ export class Game {
   }
 
   updatePlayers(dt) {
-    const renderT = this.clock.renderTime(performance.now() / 1000);
+    const renderT = this.viewTime();
+    this.replayKillcamFx(renderT);
     // Sichtbereich der Kamera (Stand des letzten Bilds; der Rand in CULL_NEAR und im Radius fängt Drehungen ab)
     this.camera.updateMatrixWorld();
     _frustum.setFromProjectionMatrix(_projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert()));
@@ -1725,6 +1826,7 @@ export class Game {
       let lean = false; // Mitfahrer lehnt sich zum Schießen aus dem Autofenster
       let twist = 0; // Oberkörperdrehung gegenüber der Sitzrichtung
       let downed = false;
+      let alive = p.alive; // in der Killcam: Stand in der Aufnahme
       if (p.marker) p.marker.sprite.visible = false;
       if (p.id === this.myId && this.local && this.myAlive) {
         if (this.local.drive) car = this.vehicles.get(this.local.drive.id) || null;
@@ -1775,8 +1877,10 @@ export class Game {
         const s = this.interpolated(p.id, renderT);
         if (!s) {
           m.root.visible = false;
+          p.shownAlive = this.killcam ? false : p.alive;
           continue;
         }
+        if (this.killcam) alive = (s.flags & FLAG.ALIVE) !== 0;
         if (!p.seen) {
           p.prev.set(s.x, s.y, s.z);
           p.seen = true;
@@ -1818,6 +1922,7 @@ export class Game {
         p.sprinting = sprint;
         p.crouching = crouch;
       }
+      p.shownAlive = alive;
       // Geschwindigkeit und Bewegungsrichtung relativ zur Blickrichtung (für Lauf-, Rückwärts- und Seitwärtsschritte)
       const inv = 1 / Math.max(dt, 1e-3);
       const vx = (p.pos.x - p.prev.x) * inv;
@@ -1838,7 +1943,7 @@ export class Game {
       p.vy += (Math.max(-30, Math.min(30, vyRaw)) - p.vy) * Math.min(1, dt * 14);
       p.prev.copy(p.pos);
       // Staub bei Landung und beim Sprinten
-      if (p.alive && !gliding) {
+      if (alive && !gliding) {
         const wet = grounded && p.pos.y < WATER_LEVEL;
         if (wet && (p.airTime > 0.3 || p.speed>0.6) && this.camera.position.distanceToSquared(p.pos)<35**2) {
           p.dustT -= dt;
@@ -1886,7 +1991,7 @@ export class Game {
         }
       }
       p.airTime = grounded || gliding ? 0 : p.airTime + dt;
-      m.root.visible = p.alive || this.time - p.deadAt < 6;
+      m.root.visible = alive || this.time - p.deadAt < 6;
       m.root.position.copy(p.pos);
       // Das Pflaster im Zentrum liegt 5 cm über dem Gelände.
       if (grounded && Math.hypot(p.pos.x,p.pos.z)<13.5) m.root.position.y+=0.05;
@@ -1915,12 +2020,12 @@ export class Game {
         }
       }
       const gap = p.pos.y - groundHeight(this.world, p.pos.x, p.pos.z, p.pos.y);
-      m.shadow.visible = p.alive && !riding && gap < 4 && gap > -0.15;
+      m.shadow.visible = alive && !riding && gap < 4 && gap > -0.15;
       m.shadow.position.y = 0.028 - gap;
       m.shadow.material.opacity = 0.54 * (1 - THREE.MathUtils.clamp(gap / 4, 0, 1));
       m.setWeapon(p.weapon);
       // Eigene Figur bei sehr naher Kamera ausblenden (z. B. an Wänden)
-      if (p.id === this.myId) m.root.visible = m.root.visible && (this.viewDist > 1.0 || this.headCamId === p.id);
+      if (p.id === this.myId && !this.killcam) m.root.visible = m.root.visible && (this.viewDist > 1.0 || this.headCamId === p.id);
       const camD2 = p.pos.distanceToSquared(this.camera.position);
       const distant = p.id !== this.myId && camD2 > 55 ** 2;
       p.climb = climb; // Zuschauen in der Ich-Sicht: Kletterhände der beobachteten Figur
@@ -1933,15 +2038,15 @@ export class Game {
       if (culled) m.root.visible = false;
       p.idleDt = (p.idleDt || 0) + dt;
       if (!culled || p.idleDt >= 0.1) {
-        m.update(Math.min(p.idleDt, 0.25), { distant, heightAt:this.world.heightAt, speed: riding ? 0 : p.speed, moveF: p.moveF, moveR: p.moveR, vy: riding ? 0 : p.vy, grounded: grounded || riding, gliding, freefall, alive: p.alive, pitch: p.pitch, sprint, crouch, slide, riding, climb, downed: downed && p.alive, twist, seated: !!car && hasCabin(car.type) && (car.type === 'sport' ? 'low' : true), bars: !!car && car.type === 'moto' && seat === 0, grips: car && seat === 0 ? (p.grips = car.model.driverGrips(p.grips)) : null });
+        m.update(Math.min(p.idleDt, 0.25), { distant, heightAt:this.world.heightAt, speed: riding ? 0 : p.speed, moveF: p.moveF, moveR: p.moveR, vy: riding ? 0 : p.vy, grounded: grounded || riding, gliding, freefall, alive: alive, pitch: p.pitch, sprint, crouch, slide, riding, climb, downed: downed && alive, twist, seated: !!car && hasCabin(car.type) && (car.type === 'sport' ? 'low' : true), bars: !!car && car.type === 'moto' && seat === 0, grips: car && seat === 0 ? (p.grips = car.model.driverGrips(p.grips)) : null });
         p.idleDt = 0;
       }
-      p.downed = downed && p.alive;
+      p.downed = downed && alive;
       if (m.nameTag) {
         const d = p.pos.distanceTo(this.camera.position);
-        m.nameTag.visible = p.alive && d < 45 && !this.inSmoke(p.pos) && this.headCamId !== p.id;
+        m.nameTag.visible = alive && d < 45 && !this.inSmoke(p.pos) && this.headCamId !== p.id;
       }
-      if (p.marker && p.alive) {
+      if (p.marker && alive) {
         // Teammitglied: Markierung über dem Kopf (am Boden tiefer und rot), nicht direkt vor der Kamera
         const d = p.pos.distanceTo(this.camera.position);
         p.marker.sprite.visible = d > 3.5 && !this.ended;
@@ -1966,7 +2071,7 @@ export class Game {
       riding = this.riding;
     } else {
       const s = this.players.get(this.spectateId);
-      if (s && s.alive) target = s.pos;
+      if (this.shownAlive(s)) target = s.pos;
       else {
         const me = this.players.get(this.myId);
         target = me ? me.pos : null;
@@ -2024,7 +2129,7 @@ export class Game {
     // Freier Fall, Schirm, Fahrersitz und Zuschauen: Kamera in den Augen der Figur (headCam). Auf dem Drachen bleibt
     // die Schulterkamera (Überblick über die Karte); nach dem Absprung fährt sie langsam in den Kopf (HEAD_BLEND_JUMP).
     this.headCamWanted = this.firstPerson && !this.ended && !fpWanted
-      ? (this.myAlive ? (this.local && !riding && (gliding || drive) ? this.myId : null) : (this.players.get(this.spectateId)?.alive ? this.spectateId : null))
+      ? (this.myAlive ? (this.local && !riding && (gliding || drive) ? this.myId : null) : (this.shownAlive(this.players.get(this.spectateId)) ? this.spectateId : null))
       : null;
     this.headJump = this.myAlive && gliding && !riding;
     this.fpT = THREE.MathUtils.clamp(this.fpT + (fpWanted ? dt * 4 : -dt * 3), 0, 1);
@@ -2260,14 +2365,15 @@ export class Game {
     }
     const me = spec || this.players.get(this.myId);
     const def = me?.model.def || null;
-    const key = `${id}:${held[2] || 0}:${def?.id}:${weaponModelEpoch()}`;
+    const wskin = me?.model.weaponSkin || null;
+    const key = `${id}:${held[2] || 0}:${def?.id}:${def?.skin || ''}:${wskin || ''}:${weaponModelEpoch()}`;
     if (this.viewModel?.key !== key) {
       if (this.viewModel) {
         this.camera.remove(this.viewModel.group);
         disposeObject(this.viewModel.group);
       }
       if (this.viewModel?.id !== id) this.vmBolt = 0; // Waffe gewechselt: Durchladen abgebrochen
-      this.viewModel = { key, id, ...createViewModel(id, held[2] || 0, def) };
+      this.viewModel = { key, id, ...createViewModel(id, held[2] || 0, def, wskin) };
       this.camera.add(this.viewModel.group);
     }
     const vm = this.viewModel;
@@ -2534,7 +2640,8 @@ export class Game {
     if (!this.myAlive && !this.ended) {
       const s = this.players.get(this.spectateId);
       const teamText = this.mates.has(this.spectateId) ? ' (your team)' : '';
-      hud.setSpectate(s && s.alive ? `Spectating ${s.name}${teamText} · click: next player` : 'Spectator mode');
+      if (this.killcam) hud.setSpectate(null); // die Killcam hat ihre eigene Leiste
+      else hud.setSpectate(s && s.alive ? `Spectating ${s.name}${teamText} · click: next player` : 'Spectator mode');
     } else {
       hud.setSpectate(null);
     }

@@ -31,6 +31,10 @@
           <svg viewBox="0 0 24 24"><path d="M6 3H18V8C18 18 6 18 6 8ZM6 5H2Q2 12 7 12M18 5H22Q22 12 17 12M12 16V21M7 21H17"/></svg>
           <span>Leaderboard</span>
         </button>
+        <button id="btn-profile" aria-label="Profile and stats">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21C4 15 20 15 20 21"/></svg>
+          <span>Profile</span>
+        </button>
         <button data-dialog="settings" aria-label="Settings">
           <svg viewBox="0 0 24 24"><path d="M2 5H8M12 5H22M2 12H14M18 12H22M2 19H6M10 19H22"/><circle cx="10" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>
           <span>Settings</span>
@@ -54,6 +58,10 @@
               <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="M15 15 22 22M7 10H13M10 7V13"/></svg>
               <span>Portrait</span>
             </button>
+            <button id="btn-skins" title="Skins for characters and weapons">
+              <svg viewBox="0 0 24 24"><path d="M12 3C7 3 3 7 3 12S7 21 12 21C13 21 14 20 13 18.5S13 16 15 16H17C19.5 16 21 14.5 21 12C21 7 17 3 12 3Z"/><circle cx="7.5" cy="11" r="1.3"/><circle cx="11" cy="7.5" r="1.3"/><circle cx="15.5" cy="8.5" r="1.3"/></svg>
+              Skins
+            </button>
           </div>
         </div>
         <section class="launch">
@@ -74,9 +82,16 @@
             </div>
             <button id="btn-single"><span>Single player<small id="single-hint">Against AI</small></span><i></i></button>
             <button id="btn-multi"><span>Multiplayer<small id="multi-hint">Online with up to 50 players</small></span><i></i></button>
-            <label class="room">Room code
-              <input id="code-input" type="text" maxlength="8" placeholder="Optional" autocomplete="off" />
-            </label>
+            <div class="mp-row">
+              <label class="ranked-toggle">
+                <input id="ranked-input" type="checkbox" />
+                <span class="rt-switch" aria-hidden="true"></span>
+                <span class="rt-text"><b>Ranked</b> <small id="ranked-hint"></small></span>
+              </label>
+              <label class="room">Room code
+                <input id="code-input" type="text" maxlength="8" placeholder="Optional" autocomplete="off" />
+              </label>
+            </div>
             <p id="menu-error" role="alert"></p>
           </div>
         </section>
@@ -95,6 +110,11 @@
               <span>Sensitivity</span>
               <input id="sens-input" type="range" min="0.3" max="2.5" step="0.1" />
               <output id="sens-out"></output>
+            </label>
+            <label class="field inline check-row">
+              <span>Killcam</span>
+              <input id="killcam-toggle" type="checkbox" />
+              <small class="muted">After you are eliminated, replay the last seconds through your opponent’s eyes</small>
             </label>
             <details class="controls" open>
               <summary>Controls</summary>
@@ -158,8 +178,76 @@
       <dialog id="scores" aria-labelledby="scores-title">
         <form method="dialog"><button aria-label="Close">×</button></form>
         <h2 id="scores-title">Leaderboard</h2>
-        <ol id="leaderboard" class="leaderboard"><li class="muted">loading …</li></ol>
-        <div id="my-stats" class="muted"></div>
+        <div class="set-tabs lb-tabs" role="tablist" aria-label="Leaderboards">
+          <button type="button" role="tab" data-lbtab="overall" aria-selected="true">Overall</button>
+          <button type="button" role="tab" data-lbtab="ranked" aria-selected="false">Ranked</button>
+        </div>
+        <div data-lbpanel="overall">
+          <ol id="leaderboard" class="leaderboard"><li class="muted">loading …</li></ol>
+          <div id="my-stats" class="muted"></div>
+        </div>
+        <div data-lbpanel="ranked" hidden>
+          <p id="ranked-season" class="muted small"></p>
+          <ol id="ranked-board" class="leaderboard"><li class="muted">loading …</li></ol>
+        </div>
+        <p class="muted small">Click a name to see the player’s profile.</p>
+      </dialog>
+      <!-- Profil: Statistikseite, Erfolge, Skins, Ranked (eigenes Profil oder das einer anderen Person) -->
+      <dialog id="profile" class="profile" aria-labelledby="profile-title">
+        <form method="dialog"><button aria-label="Close">×</button></form>
+        <div class="pf-head">
+          <div class="pf-level" title="Level"><b id="pf-level">1</b><span>Level</span></div>
+          <div class="pf-who">
+            <h2 id="profile-title">Profile</h2>
+            <div class="pf-xpbar"><div id="pf-xpfill"></div></div>
+            <small id="pf-xptext"></small>
+            <small id="pf-since" class="muted"></small>
+          </div>
+          <div id="pf-rank" class="pf-rank"></div>
+        </div>
+        <p id="pf-guest" class="pf-guest" hidden>You are playing as a guest. <b>Sign in</b> (account button in the menu) to collect XP, level up, unlock skins, earn achievements and play Ranked.</p>
+        <p id="pf-error" class="pf-error" role="alert"></p>
+        <div class="set-tabs" role="tablist" aria-label="Profile sections">
+          <button type="button" role="tab" data-ptab="stats" aria-selected="true">Stats</button>
+          <button type="button" role="tab" data-ptab="achievements" aria-selected="false">Achievements</button>
+          <button type="button" role="tab" data-ptab="skins" aria-selected="false">Skins</button>
+          <button type="button" role="tab" data-ptab="ranked" aria-selected="false">Ranked</button>
+        </div>
+        <div id="pf-body">
+          <section data-ppanel="stats" role="tabpanel">
+            <ul id="pf-tiles" class="pf-tiles"></ul>
+            <div class="pf-cols">
+              <div>
+                <div id="pf-fav" class="pf-fav"></div>
+                <h3 class="set-sub">Eliminations by weapon</h3>
+                <ul id="pf-weapons" class="pf-weapons"></ul>
+              </div>
+              <div>
+                <h3 class="set-sub">Recent matches</h3>
+                <table class="pf-recent"><thead><tr><th>Place</th><th>Map</th><th>Elims</th><th>Dmg</th><th>Character</th><th></th></tr></thead><tbody id="pf-recent"></tbody></table>
+              </div>
+            </div>
+          </section>
+          <section data-ppanel="achievements" role="tabpanel" hidden>
+            <p class="muted small">Unlocked: <b id="pf-ach-count"></b> · Achievements give bonus XP, some unlock skins.</p>
+            <ul id="pf-achievements" class="pf-achievements"></ul>
+          </section>
+          <section data-ppanel="skins" role="tabpanel" hidden>
+            <p id="pf-skin-note" class="muted small"></p>
+            <h3 class="set-sub">Character</h3>
+            <div id="pf-skins-char" class="skin-grid"></div>
+            <h3 class="set-sub">Weapons</h3>
+            <div id="pf-skins-weapon" class="skin-grid"></div>
+          </section>
+          <section data-ppanel="ranked" role="tabpanel" hidden>
+            <p id="pf-season" class="small"></p>
+            <div id="pf-ranked-card" class="pf-ranked-card"></div>
+            <p class="muted small">Ranked matches are public multiplayer matches for signed-in players. Your placement is compared with every other player (bots count as rating 1000): beating higher-rated players gives more points. The first 5 matches of a season count double. A new season starts every 8 weeks, and your rating moves halfway back to 1000.</p>
+            <ol id="pf-tiers" class="pf-tiers"></ol>
+            <h3 class="set-sub">Earlier seasons</h3>
+            <ul id="pf-history" class="pf-history"></ul>
+          </section>
+        </div>
       </dialog>
       <nav class="recht-links" aria-label="Legal">
         <a href="/impressum.html" target="_blank" rel="noopener">Legal notice</a>
@@ -285,6 +373,25 @@
       <div id="grenade-warn"><span class="g-arrow"></span><span class="g-text">Grenade!</span></div>
       <div id="dmg-numbers"></div>
       <div id="scoreboard" class="panel hidden"></div>
+      <!-- Killcam: die letzten Sekunden aus der Sicht der Person, die ausgeschaltet hat -->
+      <div id="killcam" class="hidden" aria-live="polite">
+        <div class="kc-bars" aria-hidden="true"><i></i><i></i></div>
+        <div class="kc-tag"><i aria-hidden="true"></i>Killcam</div>
+        <div class="kc-card">
+          <img id="kc-portrait" alt="" />
+          <div class="kc-who">
+            <span class="kc-by">Eliminated by</span>
+            <b id="kc-name"></b> <span id="kc-level" class="kc-level"></span>
+            <small id="kc-weapon"></small>
+          </div>
+          <div class="kc-life">
+            <div class="bar armor"><div id="kc-armor"></div></div>
+            <div class="bar hp"><div id="kc-hp"></div></div>
+            <span id="kc-hptext"></span>
+          </div>
+        </div>
+        <span class="kc-skip">Click to skip</span>
+      </div>
       <div id="spectate-bar" class="hidden">
         <span id="spectate-text"></span>
         <button id="btn-spectate-menu" class="small-btn">Main menu</button>
@@ -316,6 +423,7 @@
           <h1 id="victory-stamp" class="v-stamp">Victory!</h1>
           <p id="victory-name" class="v-name"></p>
           <ul id="victory-stats" class="v-stats"></ul>
+          <p id="victory-xp" class="v-xp"></p>
           <div class="row v-buttons">
             <button id="btn-victory-results" class="big-btn">Results</button>
             <button id="btn-victory-again" class="big-btn primary">Play again</button>
@@ -336,6 +444,7 @@
             <tbody id="results-body"></tbody>
           </table>
         </div>
+        <div id="results-progress" class="results-progress" aria-live="polite"></div>
         <div class="row">
           <button id="btn-again" class="big-btn primary">Play again</button>
           <button id="btn-results-menu" class="big-btn">Main menu</button>

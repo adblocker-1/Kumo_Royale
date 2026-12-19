@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isGenericName } from './game/validation.js';
+import { createProgress, PROGRESS_SCHEMA, migrateProgress } from './progress.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS matches (
@@ -77,6 +78,11 @@ function nullDb(reason) {
     sessionAccount() { return null; },
     deleteSession() {},
     purgeExpiredSessions() { return 0; },
+    loadout() { return null; },
+    profile() { return null; },
+    publicProfile() { return null; },
+    setSkins() { return null; },
+    rankedLeaderboard() { return { season: null, players: [] }; },
     close() {},
   };
 }
@@ -102,6 +108,8 @@ function openFile(Database, dbPath, log) {
     db.pragma('foreign_keys = ON');
     db.pragma('busy_timeout = 2000');
     db.exec(SCHEMA);
+    db.exec(PROGRESS_SCHEMA);
+    migrateProgress(db);
     return { db };
   } catch (err) {
     log.error(`[DB] Datenbank ${dbPath} konnte nicht geöffnet werden: ${err.message}. Statistiken werden NICHT gespeichert.`);
@@ -114,11 +122,11 @@ function prepareStatements(db) {
   const columns = 'name, matches, wins, kills, deaths, damage, best_place AS bestPlace, last_played AS lastPlayed';
   return {
     insertMatch: db.prepare(`INSERT INTO matches
-      (room_id, mode, seed, started_at, ended_at, duration_s, winner_name, winner_is_bot, participants, humans)
-      VALUES (@roomId, @mode, @seed, @startedAt, @endedAt, @duration, @winner, @winnerIsBot, @participants, @humans)`),
+      (room_id, mode, seed, started_at, ended_at, duration_s, winner_name, winner_is_bot, participants, humans, map, ranked, team_size)
+      VALUES (@roomId, @mode, @seed, @startedAt, @endedAt, @duration, @winner, @winnerIsBot, @participants, @humans, @map, @ranked, @teamSize)`),
     insertPlayer: db.prepare(`INSERT INTO match_players
-      (match_id, name, character, is_bot, place, kills, damage)
-      VALUES (@matchId, @name, @character, @isBot, @place, @kills, @damage)`),
+      (match_id, name, character, is_bot, place, kills, damage, account_id)
+      VALUES (@matchId, @name, @character, @isBot, @place, @kills, @damage, @accountId)`),
     upsertStats: db.prepare(`INSERT INTO player_stats (name, matches, wins, kills, deaths, damage, best_place, last_played)
       VALUES (@name, 1, @win, @kills, @death, @damage, @place, @now)
       ON CONFLICT(name) DO UPDATE SET
@@ -148,8 +156,9 @@ function prepareStatements(db) {
   };
 }
 
-// Eine Partie samt Teilnehmern und Statistik in einer Transaktion speichern
-function createRecorder(db, st) {
+// Eine Partie samt Teilnehmern und Statistik in einer Transaktion speichern. Liefert die ID der Partie und
+// je Konto die Belohnungen (XP, Level, Erfolge, Skins, Ranked), siehe progress.js.
+function createRecorder(db, st, progress) {
   const recordHuman = (p, endedAt) => {
     // In die Rangliste kommen nur angemeldete Spieler (Konto); Gäste werden nicht gewertet
     if (!p.accountId) return;
@@ -176,8 +185,14 @@ function createRecorder(db, st) {
       winnerIsBot: m.winnerIsBot ? 1 : 0,
       participants: m.participants.length,
       humans: m.participants.filter((p) => !p.isBot).length,
+      map: m.map || null,
+      ranked: m.ranked ? 1 : 0,
+      teamSize: m.teamSize || 1,
     });
     const matchId = info.lastInsertRowid;
+    // Ranked: Elo aus den Wertungen vor der Partie
+    const ranked = m.ranked ? progress.rankedResults(m) : null;
+    const awards = {};
     for (const p of m.participants) {
       st.insertPlayer.run({
         matchId,
@@ -187,10 +202,15 @@ function createRecorder(db, st) {
         place: p.place,
         kills: p.kills,
         damage: p.damage,
+        accountId: !p.isBot && p.accountId ? p.accountId : null,
       });
+      // Fortschritt vor der Statistik anlegen: Sonst zählte diese Partie als „alte“ Statistik (legacyXp)
+      if (!p.isBot && p.accountId) progress.ensure(p.accountId, p.accountName || p.name);
       if (!p.isBot) recordHuman(p, m.endedAt);
+      const award = !p.isBot && p.accountId ? progress.award(p, m, ranked) : null;
+      if (award) awards[p.accountId] = award;
     }
-    return matchId;
+    return { matchId: Number(matchId), awards };
   });
 }
 
@@ -227,7 +247,8 @@ export async function openDatabase(dbPath, log = console) {
   const { db, error } = openFile(Database, dbPath, log);
   if (error) return nullDb(error);
   const st = prepareStatements(db);
-  const recordTx = createRecorder(db, st);
+  const progress = createProgress(db);
+  const recordTx = createRecorder(db, st, progress);
   const purgeTx = createPurger(db, st);
   const accountTx = createAccountTx(db, st);
   log.info(`[DB] SQLite-Datenbank geöffnet: ${path.resolve(dbPath)}`);
@@ -267,6 +288,12 @@ export async function openDatabase(dbPath, log = console) {
     sessionAccount: guarded('Sitzung konnte nicht gelesen werden', null, (tokenHash) => (tokenHash ? st.selectSession.get(tokenHash, Date.now()) || null : null)),
     deleteSession: guarded('Sitzung konnte nicht gelöscht werden', null, (tokenHash) => { if (tokenHash) st.deleteSession.run(tokenHash); }),
     purgeExpiredSessions: guarded('Alte Sitzungen konnten nicht gelöscht werden', 0, () => st.deleteExpiredSessions.run(Date.now()).changes),
+    // Fortschritt (Level, Skins, Statistikseite, Ranked)
+    loadout: guarded('Ausrüstung konnte nicht gelesen werden', null, (accountId, name) => progress.loadout(accountId, name)),
+    profile: guarded('Profil konnte nicht gelesen werden', null, (accountId) => progress.profile(accountId)),
+    publicProfile: guarded('Profil konnte nicht gelesen werden', null, (key) => progress.publicProfile(key)),
+    setSkins: guarded('Skins konnten nicht gespeichert werden', null, (accountId, name, wanted) => progress.setSkins(accountId, name, wanted)),
+    rankedLeaderboard: guarded('Ranked-Rangliste konnte nicht gelesen werden', { season: null, players: [] }, (limit = 10) => progress.rankedLeaderboard(clampLimit(limit))),
     close() {
       try { db.close(); } catch { /* ignorieren */ }
     },

@@ -6,6 +6,19 @@
 
 export const CHANGELOG = [
   {
+    version: '1.43.0',
+    date: '2026-12-19',
+    title: 'Levels, skins, killcam and ranked',
+    changes: [
+      { type: 'neu', text: 'Levels: every match with an account gives XP for playing, kills, damage, revives, survival time and your placement. Level up to 100. The results screen shows what you earned.' },
+      { type: 'neu', text: 'Achievements: 19 challenges like First Blood, Headhunter or Globetrotter. Some of them unlock special skins.' },
+      { type: 'neu', text: 'Skins for characters and weapons: unlock new colours with your level or with achievements and pick them in the Skins studio. Other players see your skins in the match.' },
+      { type: 'neu', text: 'Killcam: when you are knocked out you see the last 5 seconds through the eyes of the player who got you, with their weapon, HP and distance. Click or wait to go on. You can turn it off in the settings.' },
+      { type: 'neu', text: 'Profile page for every player: matches, wins, K/D, damage, headshots, favourite weapon, best map and recent matches. Click a name on the leaderboard to see their profile.' },
+      { type: 'neu', text: 'Ranked mode for players with an account: turn on Ranked in multiplayer. Your Elo rating goes up or down by your placement against everyone in the match. Seasons last 8 weeks, with tiers from Bronze to Master and a ranked leaderboard.' },
+    ],
+  },
+  {
     version: '1.40.1',
     date: '2026-12-18',
     title: 'No white border around players',

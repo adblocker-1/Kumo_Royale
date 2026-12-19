@@ -12,6 +12,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { addOutline } from './toon.js';
 import { RARITY_COLORS, weaponStats } from '../../../shared/weapons.js';
+import { weaponSkin } from '../../../shared/skins.js';
 
 const box = (w,h,d) => new RoundedBoxGeometry(w,h,d,1,Math.min(w,h,d)*0.16);
 const cyl = (r,h,s=12) => new THREE.CylinderGeometry(r,r,h,s);
@@ -677,6 +678,7 @@ function createRealMesh(id, rarity) {
     const geometry = mergeGeometries(list);
     list.forEach((geo) => geo.dispose());
     const mesh = new THREE.Mesh(geometry, i ? luminous : enamel);
+    mesh.userData.keepPaint = true; // Seltenheitsmotiv bleibt bei Skins in seinen Farben
     if (!i) addOutline(mesh, 0.0012);
     group.add(mesh);
   });
@@ -701,9 +703,67 @@ function createRealMesh(id, rarity) {
 }
 
 // Waffe für Figur, Ich-Sicht und Beute: echtes Modell, sobald geladen, sonst das prozedurale
-export function createWeaponMesh(id, rarity = 0) {
-  if (id !== 'blade' && models.has(id)) return createRealMesh(id, rarity);
-  return createProceduralMesh(id, rarity);
+// skin: Waffen-Skin (shared/skins.js), lackiert den Waffenkörper; Seltenheitsmotiv und Leuchtringe bleiben
+export function createWeaponMesh(id, rarity = 0, skin = null) {
+  const group = id !== 'blade' && models.has(id) ? createRealMesh(id, rarity) : createProceduralMesh(id, rarity);
+  if (skin) applyWeaponSkin(group, skin);
+  return group;
+}
+
+// ---------- Waffen-Skins ----------
+// Der Skin mischt die Grundfarbe (Textur bzw. Eckfarben) mit der Lackfarbe. Die Helligkeit der Vorlage bleibt
+// teilweise erhalten, damit Kanten, Griffmuster und Schrauben sichtbar bleiben. Ein Material je Vorlage und Skin.
+const skinned = new Map();
+
+function glsl(c) {
+  return `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`;
+}
+
+export function skinMaterial(base, skinId) {
+  const skin = weaponSkin(skinId);
+  if (!skin.tint) return base;
+  const key = `${base.uuid}:${skin.id}`;
+  let m = skinned.get(key);
+  if (m) return m;
+  m = base.clone();
+  m.userData = { ...base.userData, shared: true, skin: skin.id };
+  const tint = new THREE.Color(skin.tint).convertSRGBToLinear();
+  const mix = skin.mix ?? 0.6;
+  if (skin.metal != null && m.metalness !== undefined) {
+    m.metalness = Math.max(m.metalness, skin.metal);
+    m.roughness = Math.min(m.roughness ?? 1, 0.42);
+    if (m.metalnessMap) m.metalnessMap = null;
+  }
+  if (skin.glow && m.emissive) {
+    m.emissive = new THREE.Color(skin.tint).multiplyScalar(skin.glow);
+    m.emissiveIntensity = 1;
+  }
+  const chunk = '#include <color_fragment>';
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(chunk, `${chunk}
+      {
+        float kumoLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        vec3 kumoPaint = ${glsl(tint)} * (0.55 + 0.9 * kumoLuma);
+        diffuseColor.rgb = mix(diffuseColor.rgb, kumoPaint, ${mix.toFixed(3)});
+      }`);
+  };
+  m.customProgramCacheKey = () => `kumo-weapon-skin-${skin.id}`;
+  m.needsUpdate = true;
+  skinned.set(key, m);
+  return m;
+}
+
+// Alle Teile des Waffenkörpers neu lackieren (Umrisse, Leuchtteile und das Seltenheitsmotiv bleiben)
+export function applyWeaponSkin(group, skinId) {
+  const skin = weaponSkin(skinId);
+  if (!skin.tint) return group;
+  group.traverse((o) => {
+    if (!o.isMesh || o.userData.isOutline || o.userData.keepPaint) return;
+    if (Array.isArray(o.material)) o.material = o.material.map((mat) => (mat === luminous || mat.isMeshBasicMaterial ? mat : skinMaterial(mat, skin.id)));
+    else if (o.material && o.material !== luminous && !o.material.isMeshBasicMaterial) o.material = skinMaterial(o.material, skin.id);
+  });
+  group.userData.skin = skin.id;
+  return group;
 }
 
 function createProceduralMesh(id, rarity) {

@@ -93,7 +93,7 @@ export class HeldMap {
 
   // Hände passend zur gespielten Figur (Haut, Handschuhe, Ärmel)
   setFigure(def) {
-    const key = def?.id || '';
+    const key = def ? `${def.id}:${def.skin || ''}` : '';
     if (key === this.armsKey) return;
     this.armsKey = key;
     if (this.arms) {

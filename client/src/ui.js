@@ -5,6 +5,7 @@ import { MAX_HP, MAX_ARMOR, TEAM_SIZES, DOWN_HP } from '../../shared/constants.j
 import { MAPS, getMap } from '../../shared/maps.js';
 import { sanitizeTeamSize, teamModeName, teamPlayerCount } from '../../shared/teams.js';
 import { mountSettingsTabs, mountGraphicsPanel } from './settingsUi.js';
+import { tierBadge } from './profile.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -332,6 +333,23 @@ export class Hud {
     if (text) $('spectate-text').textContent = text;
   }
 
+  // Killcam: Leiste mit der Person, die ausgeschaltet hat (k = eliminated.killer), null = ausblenden
+  killcam(k) {
+    const el = $('killcam');
+    el.classList.toggle('hidden', !k);
+    document.body.classList.toggle('killcam', !!k);
+    if (!k) return;
+    const ch = getCharacter(k.character);
+    $('kc-portrait').src = `${import.meta.env.BASE_URL}portraits/${ch.id}.webp`;
+    $('kc-name').textContent = k.name;
+    $('kc-level').textContent = k.bot ? 'AI' : k.lvl ? `Lv ${k.lvl}` : 'Guest';
+    const weapon = WEAPONS[k.weapon] ? WEAPONS[k.weapon].name : CAUSE_TEXT[k.weapon] || k.weapon || '';
+    $('kc-weapon').textContent = `${weapon} · ${k.dist} m`;
+    $('kc-hp').style.width = `${Math.max(0, Math.min(100, (k.hp / (k.maxHp || MAX_HP)) * 100))}%`;
+    $('kc-armor').style.width = `${Math.max(0, Math.min(100, (k.armor / MAX_ARMOR) * 100))}%`;
+    $('kc-hptext').textContent = `${k.hp} HP${k.armor ? ` · ${k.armor} shield` : ''} left`;
+  }
+
   // mates: IDs des eigenen Teams (werden grün hervorgehoben)
   addFeed(feed, myId, mates = null) {
     const cls = (id) => (id === myId ? 'me' : mates?.has(id) ? 'mate' : '');
@@ -430,8 +448,9 @@ export class Hud {
 }
 
 export class Menu {
-  constructor({ onPlay, onCharacterChange, onInspect, onSensitivity, getGraphics, onGraphics }) {
+  constructor({ onPlay, onCharacterChange, onInspect, onSensitivity, getGraphics, onGraphics, onPlayer }) {
     this.onPlay = onPlay;
+    this.onPlayer = onPlayer;
     this.onCharacterChange = onCharacterChange;
     this.selected = localStorage.getItem('kumo.char') || CHARACTERS[0].id;
     if (!CHARACTERS.some((c) => c.id === this.selected)) this.selected = CHARACTERS[0].id;
@@ -521,6 +540,18 @@ export class Menu {
     mountSettingsTabs($('settings'));
     mountGraphicsPanel({ root: $('gfx-options'), presets: document.querySelector('#settings .gfx-presets'), reset: $('gfx-reset'), get: getGraphics, onChange: onGraphics });
 
+    document.addEventListener('kumo:hints', () => this.updateHints());
+    // Rangliste: Reiter „Overall“ und „Ranked“; Klick auf einen Namen öffnet dessen Profil
+    for (const b of document.querySelectorAll('[data-lbtab]')) {
+      b.addEventListener('click', () => {
+        for (const t of document.querySelectorAll('[data-lbtab]')) t.setAttribute('aria-selected', String(t === b));
+        for (const p of document.querySelectorAll('[data-lbpanel]')) p.hidden = p.dataset.lbpanel !== b.dataset.lbtab;
+      });
+    }
+    $('scores').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-player]');
+      if (btn) this.onPlayer?.(btn.dataset.player);
+    });
     $('btn-single').addEventListener('click', () => this.play('single'));
     $('btn-multi').addEventListener('click', () => this.play('multi'));
     $('code-input').addEventListener('input', (e) => {
@@ -550,6 +581,8 @@ export class Menu {
   // Untertitel der Startknöpfe passend zu Karte und Modus
   updateHints() {
     if (!this.team) return;
+    // Ranked eingeschaltet: Hinweis kommt von profile.js
+    if ($('ranked-input')?.checked && !$('ranked-input').disabled) return;
     const m = getMap(this.map);
     const n = teamPlayerCount(m.maxPlayers, this.team);
     $('multi-hint').textContent = this.team === 1 ? `Online with up to ${n} players` : `${n / this.team} teams of ${this.team} · AI fills up`;
@@ -612,9 +645,16 @@ export class Menu {
         list.innerHTML = '<li class="muted">No matches played yet.</li>';
       } else {
         list.innerHTML = data.leaderboard
-          .map((r) => `<li><b>${escapeHtml(r.name)}</b> <span>· ${r.wins} wins · ${r.kills} kills · ${r.matches} matches</span></li>`)
+          .map((r) => `<li><button type="button" class="name-link" data-player="${escapeHtml(r.name)}">${escapeHtml(r.name)}</button> <span>· ${r.wins} wins · ${r.kills} kills · ${r.matches} matches</span></li>`)
           .join('');
       }
+      const rk = data.ranked || { players: [] };
+      $('ranked-season').textContent = rk.season ? `Season ${rk.season} · highest Elo rating` : '';
+      $('ranked-board').innerHTML = !data.db
+        ? '<li class="muted">Database unavailable.</li>'
+        : rk.players.length
+          ? rk.players.map((r) => `<li><button type="button" class="name-link" data-player="${escapeHtml(r.name)}">${escapeHtml(r.name)}</button> ${tierBadge(r.rating, { small: true })} <span>· ${r.games} ${r.games === 1 ? 'match' : 'matches'} · ${r.wins} ${r.wins === 1 ? 'win' : 'wins'}</span></li>`).join('')
+          : '<li class="muted">No ranked matches this season yet.</li>';
       const name = this.accountName;
       if (name) {
         const s = await (await fetch(`/api/stats/${encodeURIComponent(name)}`, { cache: 'no-store' })).json();
@@ -636,7 +676,7 @@ export class LobbyView {
 
   render(info, myId) {
     const single = info.mode === 'single';
-    const where = single ? 'Single player match' : info.code ? `Private room ${info.code}` : 'Public multiplayer lobby';
+    const where = single ? 'Single player match' : info.code ? `Private room ${info.code}` : info.ranked ? 'Ranked lobby' : 'Public multiplayer lobby';
     const team = sanitizeTeamSize(info.team);
     $('lobby-title').textContent = `${where} · ${getMap(info.map).name} · ${teamModeName(team)}`;
     let status;
@@ -644,7 +684,7 @@ export class LobbyView {
     else if (single) status = 'Preparing match …';
     else status = `${info.humans} ${info.humans === 1 ? 'human' : 'humans'} + ${info.bots} AI = ${info.max} players${team > 1 ? ` in ${info.max / team} teams` : ''} · Start in ${info.lobbyTimer}s`;
     $('lobby-status').textContent = status;
-    const players = info.players.map((p) => `<li>${team > 1 && p.team ? `<span class="team-tag">Team ${p.team}</span> ` : ''}${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${p.id === info.hostId ? ' ★' : ''}</li>`);
+    const players = info.players.map((p) => `<li>${team > 1 && p.team ? `<span class="team-tag">Team ${p.team}</span> ` : ''}${p.lvl ? `<span class="lvl-tag">Lv ${p.lvl}</span> ` : ''}${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${p.id === info.hostId ? ' ★' : ''}</li>`);
     // Viele KI-Plätze (bis zu 99) als eine Kachel zusammenfassen statt die Lobby zu fluten
     if (info.bots > 6) players.push(`<li class="bot">+ ${info.bots} AI opponents</li>`);
     else for (let i = 0; i < info.bots; i++) players.push('<li class="bot">AI opponent</li>');

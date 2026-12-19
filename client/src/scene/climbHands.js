@@ -50,7 +50,7 @@ export class ClimbHands {
   }
 
   rebuild(def) {
-    const key = def?.id || '';
+    const key = def ? `${def.id}:${def.skin || ''}` : '';
     if (key === this.key) return;
     this.key = key;
     for (const o of [...this.group.children]) {

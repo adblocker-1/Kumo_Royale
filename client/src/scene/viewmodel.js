@@ -166,10 +166,10 @@ function addHands(group, id, def) {
 }
 
 // Baut die Waffe samt Visier und (mit def) Händen. Rückgabe: Gruppe, Höhe der Visierlinie und Mündung (lokal)
-export function createViewModel(id, rarity, def = null) {
+export function createViewModel(id, rarity, def = null, skin = null) {
   const W = weaponStats(id, rarity);
   const group = new THREE.Group();
-  const gun = createWeaponMesh(id, rarity);
+  const gun = createWeaponMesh(id, rarity, skin);
   group.add(gun);
   if (def) addHands(group, id, def);
   const m = sightMount(id) || MOUNT[id] || { y: 0.1, mid: -0.1 };

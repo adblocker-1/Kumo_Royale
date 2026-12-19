@@ -2,7 +2,7 @@
 // Änderungen hier wirken auf Simulation (Server) und Vorhersage (Client) gleichermaßen.
 
 export const GAME_NAME = 'Kumo Royale';
-export const PROTOCOL_VERSION = 19; // 19: Klettern nur mit gehaltener Sprungtaste (mv[11] climbHold); 18: Drache fliegt auf 160 m (DRAGON_HEIGHT); 17: Magazine (KEY.RELOAD, sl[3] = Schuss im Magazin, fx rd/rc); 16: Granaten (KEY.FRAG/KEY.SMOKE, Beute frag/smoke, fx gt/gx/gs, me.gr/me.gh); 15: Klettergrenze, Fallschirm im Spiel (mv[9..10]); 14: Mitfahrer
+export const PROTOCOL_VERSION = 20; // 20: Ranked (join.ranked), Skins und Level im Kader (skin, lvl), Killcam (eliminated.killer/t), Ereignis progress; 19: Klettern nur mit gehaltener Sprungtaste (mv[11] climbHold); 18: Drache fliegt auf 160 m (DRAGON_HEIGHT); 17: Magazine (KEY.RELOAD, sl[3] = Schuss im Magazin, fx rd/rc); 16: Granaten (KEY.FRAG/KEY.SMOKE, Beute frag/smoke, fx gt/gx/gs, me.gr/me.gh); 15: Klettergrenze, Fallschirm im Spiel (mv[9..10]); 14: Mitfahrer
 
 // Simulation
 export const TICK_RATE = 30; // Server-Simulationsschritte pro Sekunde

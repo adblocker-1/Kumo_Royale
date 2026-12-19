@@ -9,6 +9,7 @@ import { openDatabase } from './db.js';
 import { RoomManager } from './game/RoomManager.js';
 import { sanitizeInput, sanitizeInputBatch, sanitizeName, defaultName } from './game/validation.js';
 import { createAuthRouter } from './authRoutes.js';
+import { createProfileRouter } from './profileRoutes.js';
 import { legalPages } from './legal.js';
 import { readCookie, hashSessionToken, SESSION_COOKIE } from './auth.js';
 import { resolveClientIp, originAllowed, securityHeaders, createRateLimiter } from './security.js';
@@ -46,13 +47,15 @@ app.use('/api/', apiLimiter);
 // Konten: Registrieren, Anmelden, Abmelden (Sitzung per HttpOnly-Cookie)
 const authRouter = createAuthRouter({ db, requestIp, allowedOrigins: config.allowedOrigins, log });
 app.use('/api/auth', authRouter);
+// Level, Skins, Statistikseite und Ranked
+app.use('/api', createProfileRouter({ db, allowedOrigins: config.allowedOrigins }));
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, game: GAME_NAME, protocol: PROTOCOL_VERSION, db: db.available, ...manager.stats(), uptime: Math.round(process.uptime()) });
 });
 
 app.get('/api/leaderboard', (req, res) => {
-  res.json({ db: db.available, leaderboard: db.leaderboard(10), recent: db.recentMatches(5) });
+  res.json({ db: db.available, leaderboard: db.leaderboard(10), recent: db.recentMatches(5), ranked: db.rankedLeaderboard(10) });
 });
 
 app.get('/api/stats/:name', (req, res) => {

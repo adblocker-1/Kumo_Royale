@@ -8,6 +8,8 @@ import {
 import { sanitizeTeamSize, teamForIndex } from '../../shared/teams.js';
 import { sanitizeView } from '../../shared/view.js';
 import { CHARACTER_IDS, BOT_NAMES, characterStats } from '../../shared/characters.js';
+import { DEFAULT_CHARACTER_SKIN, DEFAULT_WEAPON_SKIN, randomBotSkins } from '../../shared/skins.js';
+import { matchXp, levelFromXp } from '../../shared/progression.js';
 import { WEAPON_IDS, weaponIndex, weaponStats, clampRarity, BASE_WEAPONS, damageAtDistance, addBloom, decayBloom, spreadFactor, aimSpreadFactor, ammoFromBox, capAmmo, magOf, canReload, reloadCount, reloadTime, RARITY_MOD } from '../../shared/weapons.js';
 import { ROCKET, createRocket, rocketStep, rocketWorldHit, rocketAdvance, impactPoint, splashFactor } from '../../shared/rocket.js';
 import {
@@ -101,6 +103,8 @@ export class Room {
     this.fillBots = opts.fillBots !== false;
     this.teamSize = sanitizeTeamSize(opts.teamSize ?? 1);
     this.view = sanitizeView(opts.view);
+    // Ranked: nur angemeldete Spieler, Elo-Wertung nach der Partie (shared/ranked.js)
+    this.ranked = !!opts.ranked;
     this.teams = new Map(); // Team-Nummer -> Mitglieder (ab Partiestart)
     this.teamCount = 0;
     this.seed = (opts.seed ?? Math.floor(Math.random() * 2 ** 31)) >>> 0;
@@ -172,6 +176,9 @@ export class Room {
       hist: [], viewT: null, vehicle: null, seat: 0, leanUntil: 0,
       // Team (beim Partiestart vergeben; bis dahin eigenes Team), Niederschlagen und Wiederbeleben
       team: id, downed: false, downedBy: null, downCause: null, reviving: null, reviveT: 0, revivedBy: null,
+      // Statistik und Fortschritt (Kopftreffer, Wiederbelebungen, weitester Abschuss, Abschüsse je Waffe)
+      headshots: 0, revives: 0, longestKill: 0, weaponKills: {}, killer: null,
+      skins: { character: DEFAULT_CHARACTER_SKIN, weapon: DEFAULT_WEAPON_SKIN }, level: 0,
     };
     this.players.set(id, p);
     return p;
@@ -188,9 +195,12 @@ export class Room {
   }
 
   // account = { id, name } bei angemeldeten Spielern (Rangliste), sonst null (Gast)
-  addHuman(socketId, name, character, account = null) {
+  // loadout = { level, skins } aus der Datenbank (nur Konten; geprüft in server/progress.js)
+  addHuman(socketId, name, character, account = null, loadout = null) {
     const p = this.createPlayer({ name: this.uniqueName(name), character, isBot: false, socketId });
     p.account = account;
+    if (loadout?.skins) p.skins = { ...loadout.skins };
+    p.level = loadout?.level || 0;
     this.bySocket.set(socketId, p);
     if (this.hostId === null) this.hostId = p.id;
     this.lobbyDirty = true;
@@ -262,6 +272,7 @@ export class Room {
       map: this.map.id,
       team: this.teamSize,
       view: this.view,
+      ranked: this.ranked,
       state: this.state,
       countdown: Math.ceil(this.countdown),
       lobbyTimer: Math.ceil(Math.max(0, this.lobbyTimer)),
@@ -270,7 +281,7 @@ export class Room {
       humans: humans.length,
       bots: this.fillBots ? Math.max(0, this.maxPlayers - humans.length) : 0,
       // Menschen bilden in Beitrittsreihenfolge die ersten Teams, KI füllt den Rest
-      players: humans.map((p, i) => ({ id: p.id, name: p.name, character: p.character, team: teamForIndex(i, this.teamSize) })),
+      players: humans.map((p, i) => ({ id: p.id, name: p.name, character: p.character, team: teamForIndex(i, this.teamSize), lvl: p.level || 0 })),
     };
   }
 
@@ -342,6 +353,8 @@ export class Room {
       while (this.players.size < this.maxPlayers) {
         const name = names.length ? names.splice(Math.floor(this.rand() * names.length), 1)[0] : `Bot${this.nextId}`;
         const bot = this.createPlayer({ name, character: pick(this.rand, CHARACTER_IDS), isBot: true });
+        // Skins der KI unabhängig vom Startwert der Partie (der Ablauf der Partie bleibt gleich)
+        bot.skins = randomBotSkins(Math.random);
         bot.brain = new BotBrain(this, bot, mulberry32(this.seed + bot.id * 7919));
       }
     }
@@ -376,7 +389,10 @@ export class Room {
     this.spawnVehicles();
     this.state = 'playing';
 
-    const roster = [...this.players.values()].map((p) => ({ id: p.id, name: p.name, character: p.character, bot: p.isBot, team: p.team }));
+    const roster = [...this.players.values()].map((p) => ({
+      id: p.id, name: p.name, character: p.character, bot: p.isBot, team: p.team,
+      skin: [p.skins.character, p.skins.weapon], lvl: p.level || 0,
+    }));
     const loot = [...this.loot.values()].map(serializeLoot);
     const humanCount = this.humans.length;
     for (const p of this.players.values()) {
@@ -397,6 +413,7 @@ export class Room {
         team: this.teamSize,
         teams: this.teamCount,
         view: this.view,
+        ranked: this.ranked,
       });
     }
     this.log.info?.(`[Raum ${this.id}] Partie gestartet: ${humanCount} Mensch(en), ${this.players.size - humanCount} KI`);
@@ -905,6 +922,7 @@ export class Room {
         t.downedBy = null;
         t.downCause = null;
         this.fx.push({ k: 'rv', s: t.id, a: p.id });
+        p.revives += 1;
         t.brain?.onRevived?.();
       }
     }
@@ -1592,6 +1610,7 @@ export class Room {
     }
     v.hp -= rest + direct;
     if (attacker) attacker.damage += amount;
+    if (attacker && head && attacker !== v) attacker.headshots += 1;
     this.fx.push({ k: 'h', v: v.id, a: attacker ? attacker.id : 0, d: amount, hs: head ? 1 : 0 });
     if (v.brain && attacker) v.brain.onDamaged(attacker);
     if (v.hp <= 0) this.hpDepleted(v, attacker, weaponId);
@@ -1662,6 +1681,8 @@ export class Room {
           place, // 0: Das Team spielt noch (Platz folgt mit "teamOut")
           by: m.killedBy,
           cause: m.outCause,
+          killer: m.killer, // Killcam: Werte der Person, die ausgeschaltet hat (oder null)
+          t: r3(this.time), // Partiezeit des Ausscheidens (Killcam spielt die Sekunden davor ab)
           kills: m.kills,
           damage: m.damage,
           total: this.teamCount || this.players.size,
@@ -1690,7 +1711,19 @@ export class Room {
     if (v.vehicle) this.leaveSeat(v);
     if (killer && (killer === v || killer.team === v.team)) killer = null;
     const alive = this.alivePlayerCount();
-    if (killer) killer.kills += 1;
+    if (killer) {
+      killer.kills += 1;
+      killer.weaponKills[cause] = (killer.weaponKills[cause] || 0) + 1;
+      // Weitester Abschuss: nur Schusswaffen und Klinge (keine Explosionen, kein Anfahren)
+      if (BASE_WEAPONS[cause]) killer.longestKill = Math.max(killer.longestKill, Math.hypot(killer.x - v.x, killer.z - v.z));
+      // Für die Killcam: Zustand der Person, die ausgeschaltet hat
+      v.killer = {
+        id: killer.id, name: killer.name, character: killer.character, bot: killer.isBot,
+        hp: Math.max(0, Math.ceil(killer.hp)), maxHp: killer.maxHp, armor: Math.ceil(killer.armor),
+        weapon: cause, dist: Math.round(Math.hypot(killer.x - v.x, killer.y - v.y, killer.z - v.z)),
+        lvl: killer.level || 0, skin: [killer.skins.character, killer.skins.weapon],
+      };
+    } else v.killer = null;
     v.killedBy = killer ? killer.name : null;
     v.outCause = cause;
     this.diedThisTick.push(v);
@@ -1893,23 +1926,60 @@ export class Room {
       closesIn: END_SCREEN_SECONDS,
     });
     this.log.info?.(`[Raum ${this.id}] Partie beendet. Sieger: ${winner ? winner.name : '–'} (${duration}s)`);
+    let saved = null;
     try {
-      this.db?.recordMatch({
+      saved = this.db?.recordMatch({
         roomId: this.id,
         mode: this.mode,
         seed: this.seed,
+        map: this.map.id,
+        ranked: this.ranked,
+        teamSize: this.teamSize,
+        teamCount: this.teamCount || this.players.size,
         startedAt: this.startedAt ? this.startedAt.toISOString() : new Date().toISOString(),
         endedAt: new Date().toISOString(),
         duration,
         winner: winner ? winner.name : null,
         winnerIsBot: winner ? winner.isBot : false,
         participants: standings.map((s) => {
-          const account = this.players.get(s.id)?.account || null;
-          return { ...s, isBot: s.bot, accountId: account?.id || null, accountName: account?.name || null };
+          const p = this.players.get(s.id);
+          const account = p?.account || null;
+          return {
+            ...s, isBot: s.bot, accountId: account?.id || null, accountName: account?.name || null,
+            headshots: p?.headshots || 0, revives: p?.revives || 0, longestKill: p?.longestKill || 0,
+            weaponKills: p?.weaponKills || {}, seconds: this.survivalSeconds(p),
+          };
         }),
       });
     } catch (err) {
       this.log.error?.(`[Raum ${this.id}] Speichern der Partie fehlgeschlagen: ${err.message}`);
+    }
+    this.sendProgress(saved?.awards || null);
+  }
+
+  // Wie lange eine Figur in der Partie war (Sekunden; Gewinner bis zum Ende)
+  survivalSeconds(p) {
+    if (!p) return 0;
+    return Math.max(0, Math.round(p.alive || p.place === 1 ? this.time : p.outAt ?? this.time));
+  }
+
+  // Nach der Partie: Jede Person erfährt ihre XP, Level, neue Erfolge und Skins sowie die Ranked-Wertung.
+  // Gäste bekommen nur die Vorschau, was sie mit einem Konto verdient hätten.
+  sendProgress(awards) {
+    const total = this.teamCount || this.players.size;
+    for (const p of this.players.values()) {
+      if (p.isBot || !p.socketId) continue;
+      const award = p.account ? awards?.[p.account.id] : null;
+      if (award) {
+        this.transport.toSocket(p.socketId, 'progress', { ...award, ranked: award.ranked, guest: false });
+        continue;
+      }
+      const xp = matchXp({ place: p.place || 1, total, kills: p.kills, damage: p.damage, revives: p.revives, seconds: this.survivalSeconds(p), ranked: false });
+      // Konto, aber nichts gespeichert (Datenbank fehlt): nur die XP der Partie zeigen
+      this.transport.toSocket(p.socketId, 'progress', {
+        xp, guest: !p.account, saved: false, achievements: [], skins: [], ranked: null,
+        level: p.account ? null : levelFromXp(0),
+      });
     }
   }
 

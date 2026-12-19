@@ -146,7 +146,7 @@ export class HeldGrenade {
   }
 
   rebuild(def, kind) {
-    const key = `${def?.id}:${kind}`;
+    const key = `${def?.id}:${def?.skin || ''}:${kind}`;
     if (key === this.armsKey) return;
     this.armsKey = key;
     for (const o of [...this.group.children]) {

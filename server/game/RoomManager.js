@@ -90,7 +90,7 @@ export class RoomManager {
     return null;
   }
 
-  createRoom(mode, code, ip = null, mapId = undefined, teamSize = 1, view = 'third') {
+  createRoom(mode, code, ip = null, mapId = undefined, teamSize = 1, view = 'third', ranked = false) {
     const id = `${mode === 'single' ? 'S' : 'M'}-${randomBytes(4).toString('hex')}`;
     const map = getMap(mapId);
     const team = sanitizeTeam(teamSize);
@@ -105,6 +105,7 @@ export class RoomManager {
       maxPlayers: teamPlayerCount(mode === 'single' ? map.singlePlayers : map.maxPlayers, team),
       teamSize: team,
       view: sanitizeView(view),
+      ranked: !!ranked,
       lobbyWait: this.config.lobbyWaitSeconds,
       transport: this.transport,
       db: this.db,
@@ -113,7 +114,7 @@ export class RoomManager {
     });
     room.creatorIp = ip;
     this.rooms.set(id, room);
-    this.log.info(`[Raum ${id}] erstellt (${mode}, ${map.name}, ${teamModeName(team)}${code ? `, Code ${code}` : ''})`);
+    this.log.info(`[Raum ${id}] erstellt (${mode}${ranked ? ' Ranked' : ''}, ${map.name}, ${teamModeName(team)}${code ? `, Code ${code}` : ''})`);
     return room;
   }
 
@@ -136,6 +137,11 @@ export class RoomManager {
     // Einen frei gewählten Namen gibt es nicht mehr, damit niemand unter fremdem Namen spielt.
     const account = socket.data?.sessionHash ? this.db?.sessionAccount?.(socket.data.sessionHash) : null;
     const name = account ? account.name : (socket.data?.guestName || defaultName());
+    // Ranked: nur Mehrspieler im öffentlichen Matchmaking, nur mit Konto (die Wertung gehört zum Konto)
+    const ranked = mode === 'multi' && data.ranked === true;
+    if (ranked && !account) return { ok: false, error: 'Ranked needs an account. Sign in to play Ranked.' };
+    if (ranked && code) return { ok: false, error: 'Ranked uses public matchmaking. Clear the room code to play Ranked.' };
+    if (ranked && this.db && this.db.available === false) return { ok: false, error: 'Ranked is unavailable right now (no database).' };
 
     this.leave(socket, 'rejoin');
 
@@ -163,15 +169,17 @@ export class RoomManager {
       }
     } else {
       // Öffentliches Matchmaking getrennt nach Karte und Teamgröße (alle Partien in der 1. Person)
-      room = [...this.rooms.values()].find((r) => r.mode === 'multi' && !r.code && r.map.id === mapId && r.teamSize === teamSize && r.canJoin());
+      room = [...this.rooms.values()].find((r) => r.mode === 'multi' && !r.code && r.ranked === ranked && r.map.id === mapId && r.teamSize === teamSize && r.canJoin());
       if (!room) {
         const refused = this.canCreateRoom(ip);
         if (refused) return { ok: false, error: refused };
-        room = this.createRoom('multi', null, ip, mapId, teamSize, view);
+        room = this.createRoom('multi', null, ip, mapId, teamSize, view, ranked);
       }
     }
 
-    const player = room.addHuman(socket.id, name, character, account ? { id: account.id, name: account.name } : null);
+    // Level und Skins des Kontos (geprüft: nur freigeschaltete Skins)
+    const loadout = account ? this.db?.loadout?.(account.id, account.name) || null : null;
+    const player = room.addHuman(socket.id, name, character, account ? { id: account.id, name: account.name } : null, loadout);
     socket.join(room.id);
     this.socketRoom.set(socket.id, room.id);
     this.log.info(`[Raum ${room.id}] ${player.name} beigetreten (${room.humans.length}/${room.maxPlayers})`);
@@ -184,6 +192,7 @@ export class RoomManager {
       map: room.map.id,
       team: room.teamSize,
       view: room.view,
+      ranked: room.ranked,
       playerId: player.id,
       name: player.name,
       guest: !account,
