@@ -733,7 +733,7 @@ export class BotBrain {
     for (const q of this.room.players.values()) {
       if (q === p || !q.alive || (q.gliding && !q.jumpChute) || q.team === p.team) continue;
       const d = Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z);
-      if (d > SIGHT_RANGE) continue;
+      if (d > SIGHT_RANGE * (this.room.sight ?? 1)) continue; // nachts und im Nebel sieht die KI weniger weit
       if (!hasLineOfSight(this.room.world, p.x, p.y + 1.5, p.z, q.x, q.y + (q.downed ? 0.5 : 1.2), q.z)) continue;
       // Rauch nimmt die Sicht (Kugeln fliegen trotzdem durch)
       if (smokes.length && smokeBlocks(smokes, this.room.time, p.x, p.y + 1.5, p.z, q.x, q.y + (q.downed ? 0.5 : 1.2), q.z)) continue;

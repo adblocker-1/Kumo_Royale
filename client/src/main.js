@@ -14,6 +14,7 @@ import { Game } from './game.js';
 import { Minimap } from './minimap.js';
 import { Hud, Menu, LobbyView, showScreen, renderResults, renderVictory, showVictory, wonMatch, $ } from './ui.js';
 import { teamModeName } from '../../shared/teams.js';
+import { conditionsAnnouncement } from '../../shared/conditions.js';
 import { preloadTextures } from './assets.js';
 import { loadWeaponModels } from './scene/weapons.js';
 import { loadTrees } from './scene/trees.js';
@@ -180,7 +181,7 @@ async function play(mode, values) {
 function backToMenu(message) {
   if (phase !== 'menu') net.leave();
   phase = 'menu';
-  document.body.classList.remove('in-match');
+  document.body.classList.remove('in-match', 'training');
   game.stop();
   hud.hide();
   showVictory(false);
@@ -223,6 +224,8 @@ net.on('matchStart', (data) => {
   if (phase !== 'lobby' && phase !== 'joining') return;
   phase = 'playing';
   document.body.classList.add('in-match');
+  document.body.classList.toggle('training', data.mode === 'training');
+  $('training-panel').classList.toggle('hidden', data.mode !== 'training');
   myId = data.you;
   showScreen(null);
   hud.reset();
@@ -236,10 +239,16 @@ net.on('matchStart', (data) => {
     const mine = data.players.find((p) => p.id === data.you)?.team;
     const mateBots = data.players.filter((p) => p.team === mine && p.bot).length;
     notice = `${teamModeName(team)} · ${data.teams} teams of ${team}${mateBots ? ` · ${mateBots} AI in your team` : ''}`;
-  } else if (data.mode === 'single') notice = `Solo · ${bots} AI opponents`;
+  } else if (data.mode === 'training') notice = 'Weapons on the racks behind you · infinite ammo · targets stand up again';
+  else if (data.mode === 'single') notice = `Solo · ${bots} AI opponents`;
   else if (data.humans <= 1) notice = `AI opponents only · ${bots} bots`;
   else notice = `${data.humans} humans · ${bots} AI opponents`;
   hud.setAiNotice(notice);
+  // Tageszeit und Wetter der Partie kurz ansagen (nicht bei Tag und klarem Himmel)
+  const cond = game.conditions;
+  if (data.mode !== 'training' && cond && (cond.time !== 'day' || cond.weather !== 'clear')) {
+    setTimeout(() => { if (phase === 'playing') hud.toast(conditionsAnnouncement(cond), 4200); }, 1200);
+  }
   updateLockOverlay();
 });
 
@@ -250,6 +259,10 @@ net.on('feed', (feed) => {
   hud.addFeed(feed, myId, game.mates);
   game.onFeed(feed);
   if (feed.killerId !== myId || feed.victimId === myId) return;
+  if (feed.training) {
+    hud.center(`Target down · ${feed.victim}`, 'Stands up again in 3 s', 1200);
+    return;
+  }
   if (feed.down) hud.center(`${feed.victim} is down!`, 'Not out yet, the team can help', 1500);
   else hud.center(`${feed.victim} eliminated!`, game.teamSize > 1 ? `${feed.teams} ${feed.teams === 1 ? 'team' : 'teams'} left` : `${feed.alive} left`, 1800);
 });

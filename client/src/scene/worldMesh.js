@@ -37,6 +37,11 @@ function terrainGlsl(world) {
       v *= smoothstep(0.,22.,edge);
       hills *= smoothstep(0.,80.,edge);
     `).join('\n')}
+    ${(world.flats || []).map(f => `
+      edge = max(abs(p.x - ${f.x.toFixed(1)}) - ${f.hx.toFixed(1)}, abs(p.y - ${f.z.toFixed(1)}) - ${f.hz.toFixed(1)});
+      v *= smoothstep(0., 22., edge);
+      hills *= smoothstep(0., 40., edge);
+    `).join('\n')}
     v += hills;
     for (int i = 0; i < ${MAX_HILLS}; i++) {
       vec4 k = uHills[i];
@@ -230,7 +235,10 @@ export function buildWorldMesh(world, { grass = 60000, reflections = false, terr
   group.userData.water = water;
   group.add(water);
   animated.push(water.material);
-  group.add(buildOuterLand(world));
+  const outer = buildOuterLand(world);
+  group.userData.mountains = outer.userData.mountains; // Tageszeit und Wetter tönen das Bergpanorama (weather.js)
+  group.userData.outerGround = outer.userData.ground;
+  group.add(outer);
   const boundary = buildBoundary(world);
   group.add(boundary);
   animated.push(boundary.userData.material);
@@ -870,7 +878,10 @@ function buildWater(world, reflections) {
       THREE.UniformsLib.fog,
       { tDiffuse: { value: null }, textureMatrix: { value: new THREE.Matrix4() },
         wake: { value: Array.from({length:6},()=>new THREE.Vector4(0,0,-10,0)) },
-        mirror: { value: 0 }, uTime: { value: 0 }, uOff: { value: new THREE.Vector2(world.ox, world.oz) }, ...hillUniforms(world) },
+        mirror: { value: 0 }, uTime: { value: 0 }, uOff: { value: new THREE.Vector2(world.ox, world.oz) }, ...hillUniforms(world),
+        // Himmel im Wasser und Sonnenglanz, je nach Tageszeit und Wetter (weather.js -> applyConditions)
+        uSunDir: { value: new THREE.Vector3(-60, 48, -50).normalize() }, uSkyLow: { value: new THREE.Color(0.95, 0.65, 0.43) },
+        uSkyHigh: { value: new THREE.Color(0.19, 0.4, 0.58) }, uGlint: { value: new THREE.Color(1, 0.71, 0.38) } },
     ]),
     vertexShader: `
       varying vec4 projected;
@@ -892,6 +903,7 @@ function buildWater(world, reflections) {
       uniform sampler2D tDiffuse;
       uniform float mirror;
       uniform vec4 wake[6];
+      uniform vec3 uSunDir; uniform vec3 uSkyLow; uniform vec3 uSkyHigh; uniform vec3 uGlint;
       ${terrainGlsl(world)}
       #include <fog_pars_fragment>
       void main() {
@@ -918,19 +930,19 @@ function buildWater(world, reflections) {
         vec3 R = reflect(-V,normal);
         float fresnel = pow(1.-clamp(dot(normal,V),0.,1.),3.);
         vec3 bed = mix(vec3(0.13,0.27,0.22),vec3(0.016,0.147,0.16),smoothstep(0.,0.39,depth));
-        vec3 sky = mix(vec3(0.95,0.65,0.43),vec3(0.19,0.4,0.58),smoothstep(0.,0.58,R.y));
+        vec3 sky = mix(uSkyLow,uSkyHigh,smoothstep(0.,0.58,R.y));
         if (mirror > 0. && projected.w > 0.) {
           vec2 uv = projected.xy / projected.w;
           vec2 drift = 0.19*normal.xz;
           vec3 reflection = texture2D(tDiffuse, clamp(uv+drift,0.002,0.998)).rgb;
           sky = mix(sky, reflection, mirror*0.94);
         }
-        float sun = max(dot(R,normalize(vec3(-60.,48.,-50.))),0.);
-        vec3 col = mix(bed,sky,0.21+0.68*fresnel)+vec3(1.,0.71,0.38)*(pow(sun,450.)*1.85+pow(sun,18.)*0.45);
+        float sun = max(dot(R,uSunDir),0.);
+        vec3 col = mix(bed,sky,0.21+0.68*fresnel)+uGlint*(pow(sun,450.)*1.85+pow(sun,18.)*0.45);
         col += vec3(0.55,0.77,0.83)*foam;
         float bank = 1.-smoothstep(0.012,0.047,depth+0.013*swell.x);
         col += vec3(0.33,0.49,0.47)*bank*(0.6+0.4*ripples.x);
-        col += vec3(1.7,1.28,0.7)*smoothstep(0.96,1.,ripples.y)*pow(sun,60.);
+        col += uGlint*vec3(1.7,1.8,1.84)*smoothstep(0.96,1.,ripples.y)*pow(sun,60.);
         gl_FragColor = vec4(col,0.48+0.49*smoothstep(0.,0.22,depth));
         #include <colorspace_fragment>
         #include <fog_fragment>
@@ -1185,6 +1197,8 @@ function buildOuterLand(world) {
   ring.position.y = H / 2 - 62;
   ring.renderOrder = -8;
   g.add(ring);
+  g.userData.mountains = ring;
+  g.userData.ground = ground;
   return g;
 }
 

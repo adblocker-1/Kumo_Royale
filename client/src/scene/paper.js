@@ -65,9 +65,21 @@ export function buildPaperSky() {
       uniforms: {
         uTop: { value: new THREE.Color(PAPER.skyTop) },
         uBottom: { value: new THREE.Color(PAPER.skyBottom) },
+        // Tageszeit und Wetter (scene/weather.js): Richtung von Sonne bzw. Mond, Mond statt Sonne, Sterne,
+        // Wolkenfarbe und wie viel Himmel der Dunst verdeckt (Regen, Nebel)
+        uSunDir: { value: new THREE.Vector3(-60, 48, -50).normalize() },
+        uDisc: { value: 1 },
+        uMoon: { value: 0 },
+        uStars: { value: 0 },
+        uCloud: { value: new THREE.Color(1, 1, 1) },
+        uHaze: { value: 0 },
+        uHazeCol: { value: new THREE.Color(PAPER.fog) },
+        uGround: { value: new THREE.Color(0.62, 0.78, 0.5) },
       },
       vertexShader: 'varying vec3 vPos; void main(){ vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `uniform vec3 uTop; uniform vec3 uBottom; varying vec3 vPos;
+        uniform vec3 uSunDir; uniform float uDisc; uniform float uMoon; uniform float uStars; uniform vec3 uCloud;
+        uniform float uHaze; uniform vec3 uHazeCol; uniform vec3 uGround;
         ${NOISE_GLSL}
         float band(float u, float v, float seed, float base, float amp){
           // Wolkenkante: wellige Linie aus Bögen wie mit der Schere geschnitten
@@ -85,7 +97,16 @@ export function buildPaperSky() {
           vec3 c = mix(uBottom, uTop, smoothstep(-0.02, 0.6, v));
           // Wolkenbänder (hinten blasser, vorne weiß) mit Schattenkante darunter
           vec3 cloudCol[3];
-          cloudCol[0] = vec3(0.84, 0.9, 0.96); cloudCol[1] = vec3(0.93, 0.96, 0.99); cloudCol[2] = vec3(1.0);
+          cloudCol[0] = vec3(0.84, 0.9, 0.96) * uCloud; cloudCol[1] = vec3(0.93, 0.96, 0.99) * uCloud; cloudCol[2] = uCloud;
+          // Sterne: kleine Papierpunkte, nur oberhalb der Wolken, funkeln nicht (Papier)
+          if (uStars > 0.0 && v > 0.05) {
+            vec2 sp = vec2(u * 60.0, v * 60.0);
+            vec2 cell = floor(sp);
+            float h = hash(cell);
+            vec2 c2 = fract(sp) - vec2(hash(cell + 3.1), hash(cell + 7.7)) * 0.8 - 0.1;
+            float star = step(0.82, h) * (1.0 - smoothstep(0.03, 0.07 + 0.05 * (h - 0.82) * 5.0, length(c2)));
+            c = mix(c, vec3(1.0, 0.97, 0.86), star * uStars * smoothstep(0.05, 0.25, v));
+          }
           for (int i = 0; i < 3; i++) {
             float fi = float(i);
             float base = 0.16 - fi * 0.05;
@@ -95,17 +116,23 @@ export function buildPaperSky() {
             c = mix(c, cloudCol[i], band(u, v, fi + 1.0, base, amp));
           }
           // Papiersonne mit Zacken und Tuscherand
-          vec3 sunDir = normalize(vec3(-60.0, 48.0, -50.0));
+          vec3 sunDir = normalize(uSunDir);
           float a = acos(clamp(dot(d, sunDir), -1.0, 1.0));
           vec3 side = normalize(cross(sunDir, vec3(0.0, 1.0, 0.0)));
           vec3 up = cross(side, sunDir);
           float ang = atan(dot(d, up), dot(d, side));
           float rays = 0.13 + 0.03 * step(0.5, fract(ang * 12.0 / 6.2831853));
-          c = mix(c, vec3(0.96, 0.72, 0.33), step(a, rays));
-          c = mix(c, vec3(0.98, 0.81, 0.38), step(a, 0.1));
-          c = mix(c, vec3(0.17, 0.13, 0.09), step(abs(a - 0.1), 0.004));
+          // Mond: blasse Scheibe mit Sichel-Schatten und Schein statt Zacken
+          vec3 disc = mix(vec3(0.98, 0.81, 0.38), vec3(0.95, 0.94, 0.86), uMoon);
+          float crater = uMoon * step(length(vec2(dot(d, side), dot(d, up)) - vec2(0.045, 0.03)), 0.075);
+          disc = mix(disc, disc * 0.82, crater);
+          c = mix(c, mix(vec3(0.96, 0.72, 0.33), c + vec3(0.07, 0.08, 0.12), uMoon), step(a, rays) * uDisc);
+          c = mix(c, disc, step(a, 0.1) * uDisc);
+          c = mix(c, vec3(0.17, 0.13, 0.09), step(abs(a - 0.1), 0.004) * uDisc);
+          // Dunst (Regen, Nebel): der Himmel verschwindet zum Horizont hin im Grau
+          c = mix(c, uHazeCol, uHaze * (1.0 - 0.45 * smoothstep(0.0, 0.9, v)));
           // Untere Hälfte: Pappe des Bühnenbodens
-          c = mix(vec3(0.62, 0.78, 0.5), c, smoothstep(-0.06, -0.01, v));
+          c = mix(uGround, c, smoothstep(-0.06, -0.01, v));
           // Ausgabe in sRGB wie das übrige Bild (lineare Farbe für die Pipeline)
           gl_FragColor = vec4(pow(c, vec3(2.2)), 1.0);
         }`,
@@ -239,33 +266,4 @@ export function applyPaperScene(game) {
   game.paperSky = buildPaperSky();
   game.paperClouds = buildPaperClouds();
   game.scene.add(game.paperSky, game.paperClouds);
-}
-
-// Stimmung je Karte: das verwüstete Tokio liegt unter Rauchdunst (graubrauner Nebel, fahler Himmel,
-// wärmeres, gedämpftes Sonnenlicht). Andere Karten bekommen die Werte aus applyPaperScene zurück.
-const SMOKE_MOOD = { fog: '#d3c6b6', density: 1.05, skyTop: '#c4d0da', skyBottom: '#efdcc4', sun: '#ffd9a8', sunK: 0.88, hemi: '#e9dccb' };
-export function applyMapMood(game, world) {
-  const sky = game.paperSky?.material?.uniforms;
-  if (!game.moodBase) {
-    game.moodBase = {
-      fog: game.scene.fog.color.clone(), density: game.scene.fog.density, sun: game.sun.color.clone(), sunI: game.sun.intensity,
-      hemi: game.hemi.color.clone(), skyTop: sky?.uTop.value.clone(), skyBottom: sky?.uBottom.value.clone(),
-    };
-  }
-  const b = game.moodBase;
-  const smoky = Boolean(world?.ruins);
-  game.scene.fog.color.copy(b.fog);
-  game.scene.fog.density = b.density;
-  game.sun.color.copy(b.sun);
-  game.sun.intensity = b.sunI;
-  game.hemi.color.copy(b.hemi);
-  if (sky) { sky.uTop.value.copy(b.skyTop); sky.uBottom.value.copy(b.skyBottom); }
-  if (!smoky) return;
-  const m = SMOKE_MOOD;
-  game.scene.fog.color.set(m.fog);
-  game.scene.fog.density *= m.density;
-  game.sun.color.set(m.sun);
-  game.sun.intensity *= m.sunK;
-  game.hemi.color.set(m.hemi);
-  if (sky) { sky.uTop.value.set(m.skyTop); sky.uBottom.value.set(m.skyBottom); }
 }

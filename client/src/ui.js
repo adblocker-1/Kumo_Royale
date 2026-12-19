@@ -161,7 +161,9 @@ export class Hud {
         const melee = W.type === 'melee';
         const [mag, all] = on ? predicted : [s[3] ?? s[1], s[1]];
         const low = !melee && on && mag <= Math.ceil((W.mag || 0) * 0.25);
-        const ammo = melee ? '<big>∞</big>' : `<big>${mag}</big><small>/ ${Math.max(0, all - mag)}</small>`;
+        // Trainingsplatz: Munition geht nie aus (Server füllt auf 999 auf), Vorrat als ∞
+        const rest = Math.max(0, all - mag);
+        const ammo = melee ? '<big>∞</big>' : `<big>${mag}</big><small>/ ${rest >= 900 && document.body.classList.contains('training') ? '∞' : rest}</small>`;
         const tier = melee ? '' : `<span class="tier">${RARITY_NAMES[W.rarity]}</span>`;
         cls += ` r${W.rarity}${low ? ' low' : ''}`;
         rc = RARITY_COLORS[W.rarity];
@@ -523,6 +525,7 @@ export class Menu {
 
     $('btn-single').addEventListener('click', () => this.play('single'));
     $('btn-multi').addEventListener('click', () => this.play('multi'));
+    $('btn-training').addEventListener('click', () => this.play('training'));
     $('code-input').addEventListener('input', (e) => {
       e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     });
@@ -588,6 +591,7 @@ export class Menu {
   setBusy(busy) {
     $('btn-single').disabled = busy;
     $('btn-multi').disabled = busy;
+    $('btn-training').disabled = busy;
   }
 
   error(text) {
@@ -635,10 +639,11 @@ export class LobbyView {
   }
 
   render(info, myId) {
-    const single = info.mode === 'single';
-    const where = single ? 'Single player match' : info.code ? `Private room ${info.code}` : 'Public multiplayer lobby';
+    const training = info.mode === 'training';
+    const single = info.mode === 'single' || training;
+    const where = training ? 'Training ground' : single ? 'Single player match' : info.code ? `Private room ${info.code}` : 'Public multiplayer lobby';
     const team = sanitizeTeamSize(info.team);
-    $('lobby-title').textContent = `${where} · ${getMap(info.map).name} · ${teamModeName(team)}`;
+    $('lobby-title').textContent = training ? `${where} · shooting range` : `${where} · ${getMap(info.map).name} · ${teamModeName(team)}`;
     let status;
     if (info.state === 'countdown') status = `Match starts in ${info.countdown} …`;
     else if (single) status = 'Preparing match …';
@@ -651,7 +656,7 @@ export class LobbyView {
     $('lobby-players').innerHTML = players.join('');
     const teamNote = team > 1 ? ` Teams of ${team}: humans are grouped in the order they join, AI takes the free team slots.` : '';
     $('lobby-notice').textContent = (info.humans <= 1
-      ? (single
+      ? (training ? 'Targets instead of opponents: they do not shoot back and stand up again.' : single
         ? `Single player: all ${info.bots} opponents are AI-controlled.`
         : `No other human players connected yet. All ${info.bots} free slots will be filled with AI opponents at the start.`)
       : `${info.humans} human players connected. All ${info.bots} free slots will be filled with AI opponents.`) + teamNote;

@@ -1059,9 +1059,69 @@ export class Sfx {
       water: loop('bandpass', 1100, 0.5, 0),
       hum: city ? loop('lowpass', 220, 0.6, 0.07, true) : null,
       roar: city ? loop('bandpass', 420, 0.8, 0, true) : null, // Brausen der Brände (verwüstetes Tokio)
-      next: { bird: 1.5, crow: 6, train: 25 + Math.random() * 20, piyo: 0, gust: 0, crackle: 0 },
+      next: { bird: 1.5, crow: 6, train: 25 + Math.random() * 20, piyo: 0, gust: 0, crackle: 0, cricket: 2 },
       info: null,
+      rain: null, // Regenrauschen (setWeather)
+      night: false,
     };
+  }
+
+  // Wetter der Partie: Regen rauscht (helles Prasseln + dumpfes Rauschen), nachts zirpen Grillen statt Vögeln
+  setWeather({ rain = 0, night = false } = {}) {
+    const a = this.amb;
+    if (!a || !this.ctx) return;
+    a.night = night;
+    const t = this.ctx.currentTime;
+    if (rain > 0 && !a.rain) {
+      const layer = (type, freq, q, brown) => {
+        const src = this.ctx.createBufferSource();
+        src.buffer = brown ? this.brown : this.white;
+        src.loop = true;
+        src.playbackRate.value = 0.92 + Math.random() * 0.16;
+        const f = this.ctx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = freq;
+        f.Q.value = q;
+        const g = this.ctx.createGain();
+        g.gain.value = 0;
+        src.connect(f).connect(g).connect(a.bus);
+        src.start(t, Math.random() * 0.9);
+        return { src, f, g };
+      };
+      a.rain = { hiss: layer('highpass', 2600, 0.5, false), body: layer('bandpass', 900, 0.6, false), rumble: layer('lowpass', 300, 0.5, true) };
+    }
+    if (a.rain) {
+      a.rain.hiss.g.gain.setTargetAtTime(0.045 * rain, t, 1.5);
+      a.rain.body.g.gain.setTargetAtTime(0.03 * rain, t, 1.5);
+      a.rain.rumble.g.gain.setTargetAtTime(0.05 * rain, t, 1.5);
+    }
+  }
+
+  // Donner: tiefes, langes Grollen mit Krachen am Anfang (delay: Sekunden nach dem Blitz)
+  thunder(delay = 1) {
+    const a = this.amb;
+    if (!a || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + delay;
+    const len = 3.5 + Math.random() * 2.5;
+    const near = 1 - Math.min(1, delay / 3); // nahe Blitze: lauter, heller
+    const out = this.ambOut(a.bus, Math.random() * 1.2 - 0.6, 0.5);
+    const src = ctx.createBufferSource();
+    src.buffer = this.brown;
+    src.loop = true;
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.setValueAtTime(260 + near * 500, t);
+    f.frequency.exponentialRampToValueAtTime(90, t + len);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.16 + near * 0.14, t + 0.08 + (1 - near) * 0.4);
+    // Grollen in Wellen
+    for (let k = 1; k < 4; k++) g.gain.setTargetAtTime((0.1 + near * 0.08) * (1 - k / 4), t + k * len / 5, 0.3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    src.connect(f).connect(g).connect(out);
+    src.start(t, Math.random() * 0.9);
+    src.stop(t + len + 0.1);
   }
 
   stopAmbience() {
@@ -1072,7 +1132,7 @@ export class Sfx {
     a.bus.gain.cancelScheduledValues(t);
     a.bus.gain.setValueAtTime(a.bus.gain.value, t);
     a.bus.gain.linearRampToValueAtTime(0, t + 0.6);
-    for (const n of [a.wind, a.water, a.hum, a.roar]) if (n) n.src.stop(t + 0.7);
+    for (const n of [a.wind, a.water, a.hum, a.roar, a.rain?.hiss, a.rain?.body, a.rain?.rumble]) if (n) n.src.stop(t + 0.7);
     setTimeout(() => a.bus.disconnect(), 900);
   }
 
@@ -1106,6 +1166,21 @@ export class Sfx {
     }
     const life = 1 - high;
     if (life < 0.05) return;
+    if (a.night) {
+      // Nachts: Grillen zirpen (Tal und Stadtpark), keine Vögel und Krähen; ferne Züge fahren weiter
+      n.cricket -= dt;
+      if (n.cricket <= 0) {
+        n.cricket = 0.6 + Math.random() * 1.6;
+        this.cricket(a.bus, (a.city ? 0.008 : 0.014) * life * (0.5 + Math.random() * 0.5), Math.random() * 1.6 - 0.8);
+      }
+      if (!a.city) return;
+      n.train -= dt;
+      if (n.train <= 0) {
+        n.train = 40 + Math.random() * 35;
+        this.distantTrain(a.bus, 0.05 * life);
+      }
+      return;
+    }
     if (!a.city) {
       // Vogelgezwitscher
       n.bird -= dt;
@@ -1197,6 +1272,14 @@ export class Sfx {
       this.ambTone(out, f, d, gain, 'sine', f * (Math.random() < 0.5 ? 1.35 : 0.75), at);
       at += d + 0.03 + Math.random() * 0.08;
     }
+  }
+
+  // Grille: schnelle Folge sehr hoher, kurzer Töne
+  cricket(bus, gain, pan) {
+    const out = this.ambOut(bus, pan, 0.2);
+    const f = 4200 + Math.random() * 900;
+    const chirps = 3 + Math.floor(Math.random() * 4);
+    for (let i = 0; i < chirps; i++) this.ambTone(out, f, 0.035, gain, 'sine', f * 0.97, i * 0.07);
   }
 
   // „Krah“ einer Krähe, zwei bis drei Mal

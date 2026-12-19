@@ -179,3 +179,26 @@
 #hud .altimeter #alt-chute { left: -5px; right: -5px; }
 #hud .altimeter #alt-marker { left: -8px; border-width: 5px; border-left-width: 7px; }
 #hud .altimeter #alt-speed { font-size: 10px; }
+
+/* ---------- Trainingsplatz (1.44.0): Trefferstatistik statt Zonenhinweis ---------- */
+body.training #hud #zone-info, body.training #hud #match-info, body.training #hud #zone-vignette { display: none; }
+body.training #hud .hud-tr .stat.alive { display: none; }
+.training-panel {
+  display: flex; flex-direction: column; gap: 3px; padding: 7px 11px 8px; min-width: 210px; max-width: 100%;
+  color: var(--ink); background: var(--paper-bg); border: 1.5px solid var(--ink); border-radius: 1px;
+  box-shadow: 2px 3px 0 #2a211840; font-family: var(--type); font-size: .74rem; line-height: 1.25; transform: rotate(-.8deg);
+}
+.training-panel .tp-title { font: 700 1rem/1.1 var(--serif); color: var(--stamp); text-transform: uppercase; letter-spacing: .05em; }
+.training-panel .tp-row { display: flex; gap: 6px; align-items: baseline; }
+.training-panel .tp-row small { font-size: .6rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); }
+.training-panel .tp-row b { font: 700 .95rem/1.1 var(--serif); }
+.training-panel .tp-last b { font-size: .8rem; }
+.training-panel .tp-keys { margin-top: 3px; color: var(--ink-2); font-size: .68rem; }
+.training-panel kbd { font-size: .68rem; padding: 0 4px; }
+
+/* Menü: Trainingsplatz als kleiner Knopf neben dem Raumcode (gleiche Zeile, das Menü wird nicht höher) */
+#menu .match-options .extra-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: end; }
+#menu .match-options #btn-training { height: clamp(40px, 5.4vh, 54px); padding: 0 8%; font-size: clamp(12px, 1.05vw, 16px); }
+#menu .match-options #btn-training small { font-size: clamp(10px, .75vw, 12px); margin-top: 1px; }
+#menu .match-options .extra-row .room { flex-direction: column; align-items: stretch; gap: 2px; }
+#menu .match-options .extra-row .room input { width: 100%; }

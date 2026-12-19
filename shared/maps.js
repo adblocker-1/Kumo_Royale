@@ -118,7 +118,34 @@ export const MAPS = {
 export const MAP_IDS = Object.keys(MAPS);
 export const DEFAULT_MAP = 'bergtal';
 
+// Trainingsplatz (eigener Spielmodus, nicht in der Kartenwahl und nicht im Matchmaking): flache Schießbahn
+// mit Zielen bis 150 m, Waffenständer, Deckung und Kletterturm, ringsum Wiese mit Bäumen (shared/training.js).
+// Keine Zone, kein Drache, keine Fahrzeuge.
+export const TRAINING_MAP = {
+  id: 'training',
+  name: 'Training Ground',
+  tagline: 'Shooting range · all weapons',
+  kind: 'valley',
+  range: true,
+  half: 150,
+  singlePlayers: 1,
+  maxPlayers: 1,
+  districts: [],
+  // Zone deckt die ganze Karte ab und zieht sich nie zusammen
+  zone: { phases: [], move: { time: 0, hop: 1, speed: 0, dps: 0 }, finalDps: 0 },
+  dragon: null,
+  vehicles: null,
+  valley: {
+    villageRings: [], villageCounts: [],
+    crates: 0, walls: 0, rocks: 26, trees: 170, openLoot: 0, flowers: 420,
+    towers: 0, shrines: 0, carts: 0, hills: 3, coverNests: 0,
+    hotspots: [],
+    hillStart: 95, hillFull: 145,
+  },
+};
+
 export function getMap(id) {
+  if (id === 'training') return TRAINING_MAP;
   return MAPS[id] || MAPS[DEFAULT_MAP];
 }
 

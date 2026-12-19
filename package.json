@@ -1,6 +1,6 @@
 {
   "name": "kumo-royale",
-  "version": "1.40.1",
+  "version": "1.44.0",
   "description": "Kumo Royale – ein anime-inspiriertes 3D-Battle-Royale für den Browser (Three.js, Socket.IO, SQLite)",
   "private": true,
   "type": "module",

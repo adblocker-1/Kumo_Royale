@@ -84,7 +84,7 @@ export function setupLights(scene) {
   scene.add(sun.target);
   // Dieselben Lichter beleuchten auch Waffe und Hände in der Ich-Sicht
   for (const l of [hemi, sun, bounce]) l.layers.enable(VIEW_LAYER);
-  return { hemi, sun };
+  return { hemi, sun, bounce };
 }
 
 /**

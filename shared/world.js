@@ -1,6 +1,7 @@
 import { addDistrict } from './districts.js';
 import { getMap } from './maps.js';
 import { buildCity, cityHeight } from './city.js';
+import { RANGE_LANE, RANGE_SPAWN, RANGE_LINE_Z } from './training.js';
 // Prozedurale Arena, Kollision, Bewegung und Strahltests.
 // Diese Datei wird unverändert von Server (maßgebliche Simulation) und Client
 // (Vorhersage, Kamera, Darstellung) verwendet.
@@ -462,6 +463,11 @@ export function createWorld(seed, mapId) {
     buildCity(placer, rand);
   } else {
     world.heightAt = (x, z) => terrainHeight(world, x, z);
+    if (map.range) {
+      buildRange(world, rand);
+      buildGrid(world);
+      return finishLootSpots(world);
+    }
     const sites = hotspotSites(world);
     world.hills = createHills(world, sites);
     const placer = createPlacer(world);
@@ -481,15 +487,59 @@ export function createWorld(seed, mapId) {
     placeGroves(placer);
   }
   buildGrid(world);
+  return finishLootSpots(world);
+}
 
-  // Beutepunkte bereinigen: nicht in Hindernissen, innerhalb der Arena
+// Beutepunkte bereinigen: nicht in Hindernissen, innerhalb der Arena
+function finishLootSpots(world) {
   const lim = world.half - 3;
   world.lootSpots = world.lootSpots
     .map((s) => ({ ...s, x: clamp(s.x, -lim, lim), z: clamp(s.z, -lim, lim) }))
     .filter((s) => !pointInsideCollider(world, s.x, s.z, 0.9) && world.heightAt(s.x, s.z) > WATER_LEVEL + 0.1);
   for (const s of world.lootSpots) s.y = world.heightAt(s.x, s.z);
-
   return world;
+}
+
+// Trainingsplatz (shared/training.js): ebene Schießbahn, Mauern an der Schießlinie, Kistenstapel und
+// Mauern als Deckung neben der Bahn, ein Kletterturm, Laternen am Start; ringsum Wiese, Felsen und Bäume.
+function buildRange(world, rand) {
+  const L = RANGE_LANE;
+  world.flats = [{ x: L.x, z: L.z, hx: L.hx, hz: L.hz }];
+  // Kuppen nur abseits der Bahn (sie würden sonst die Ziele verdecken)
+  world.hills = createHills(world, []).filter((k) => Math.abs(k.x - L.x) > L.hx + k.r + 10 || Math.abs(k.z - L.z) > L.hz + k.r + 10);
+  const placer = createPlacer(world);
+  const { occupy, addBox, addCyl } = placer;
+  // Bahn und Startbereich freihalten (Kreise entlang der Bahn)
+  for (let z = L.z - L.hz; z <= L.z + L.hz; z += 12) for (const x of [-16, 0, 16]) occupy(L.x + x, z, 13);
+  // Schießlinie: halbhohe Mauern links und rechts, in der Mitte eine Lücke vor dem Startpunkt
+  for (const x of [-8.5, 8.5]) addBox(x, RANGE_LINE_Z, 3.5, 0.4, 1.0, { type: 'wall' });
+  // Laternen links und rechts vom Start
+  for (const x of [-15, 15]) addCyl(x, RANGE_SPAWN.z + 3, 0.4, 1.6, { type: 'lantern' });
+  // Deckung zum Üben neben der Bahn (rechts): Kistenstapel und Mauern im Zickzack, dahinter der Kletterturm
+  const side = L.hx + 9;
+  for (let i = 0; i < 5; i++) {
+    const z = 30 - i * 14;
+    const x = side + (i % 2 ? 6 : 0);
+    if (i % 2) addBox(x, z, 3.5, 0.45, 1.15, { type: 'wall' });
+    else for (let k = 0; k < 3; k++) addBox(x + (k % 2) * 1.45 - 0.7, z + Math.floor(k / 2) * 1.45 - 0.7, 0.65, 0.65, 1.3, { type: 'crate' });
+    occupy(x, z, 5);
+  }
+  const tx = side + 3;
+  const tz = -50;
+  const base = Math.min(world.heightAt(tx - 2, tz - 2), world.heightAt(tx + 2, tz - 2), world.heightAt(tx - 2, tz + 2), world.heightAt(tx + 2, tz + 2));
+  for (const [px, pz] of [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]]) addCyl(tx + px, tz + pz, 0.22, TOWER_DECK + 2.6).climbTop = base + TOWER_DECK + 0.3;
+  world.colliders.push({ t: 'b', x: tx, z: tz, hx: 2.3, hz: 2.3, h: 0.3, y0: base + TOWER_DECK, type: 'roof' });
+  world.decor.push({ type: 'tower', x: tx, z: tz, y0: base, deck: TOWER_DECK, rot: 0 });
+  occupy(tx, tz, 6);
+  // Links: ein paar Wagen und Felsen als Hindernisse
+  for (const [x, z] of [[-side, 20], [-side - 4, -14], [-side + 2, -46]]) {
+    addBox(x, z, 0.8, 1.3, 1.25, { type: 'cart', alongX: false });
+    occupy(x, z, 4);
+  }
+  placeCoverAndNature(placer, rand);
+  placeOpenLootAndFlowers(world, rand);
+  // Blumen nicht auf die Schießbahn (sie stünden vor den Zielen)
+  world.decor = world.decor.filter((d) => d.type !== 'flower' || Math.abs(d.x - L.x) > L.hx + 2 || Math.abs(d.z - L.z) > L.hz + 2);
 }
 
 export function terrainHeight(world, x, z) {
@@ -508,6 +558,12 @@ export function terrainHeight(world, x, z) {
     const edge = Math.max(Math.abs(x-site.x)-19, Math.abs(z-site.z)-14);
     if (edge < 22) v *= smoothstep(0, 22, edge);
     if (edge < 80) hills *= smoothstep(0, 80, edge);
+  }
+  // Ebene Flächen ohne Gebäude (Schießbahn des Trainingsplatzes)
+  for (const f of world.flats || EMPTY) {
+    const edge = Math.max(Math.abs(x - f.x) - f.hx, Math.abs(z - f.z) - f.hz);
+    if (edge < 22) v *= smoothstep(0, 22, edge);
+    if (edge < 40) hills *= smoothstep(0, 40, edge);
   }
   v += hills;
   // Einzelne Kuppen mit flacher Spitze (deterministisch aus dem Startwert, siehe createHills)

@@ -91,8 +91,10 @@ export class RoomManager {
   }
 
   createRoom(mode, code, ip = null, mapId = undefined, teamSize = 1, view = 'third') {
-    const id = `${mode === 'single' ? 'S' : 'M'}-${randomBytes(4).toString('hex')}`;
-    const map = getMap(mapId);
+    const id = `${mode === 'single' ? 'S' : mode === 'training' ? 'T' : 'M'}-${randomBytes(4).toString('hex')}`;
+    // Trainingsplatz: eigene Karte, allein, keine KI (nur Zielfiguren)
+    const training = mode === 'training';
+    const map = getMap(training ? 'training' : mapId);
     const team = sanitizeTeam(teamSize);
     // Jede Partie hat so viele Teilnehmende, wie die Karte vorsieht; alle freien Plätze bekommen KI-Gegner.
     // Bewusst ohne Servereinstellung, damit eine alte MAX_PLAYERS-Zeile die Partien nicht verkleinert.
@@ -102,14 +104,14 @@ export class RoomManager {
       code,
       map: map.id,
       // Duo/Squad: nur volle Teams (z. B. Bergtal im Squad 48 statt 50)
-      maxPlayers: teamPlayerCount(mode === 'single' ? map.singlePlayers : map.maxPlayers, team),
+      maxPlayers: training ? 1 : teamPlayerCount(mode === 'single' ? map.singlePlayers : map.maxPlayers, team),
       teamSize: team,
       view: sanitizeView(view),
       lobbyWait: this.config.lobbyWaitSeconds,
       transport: this.transport,
       db: this.db,
       log: this.log,
-      fillBots: true,
+      fillBots: !training,
     });
     room.creatorIp = ip;
     this.rooms.set(id, room);
@@ -141,10 +143,10 @@ export class RoomManager {
 
     const ip = socket.data?.ip || null;
     let room = null;
-    if (mode === 'single') {
+    if (mode === 'single' || mode === 'training') {
       const refused = this.canCreateRoom(ip);
       if (refused) return { ok: false, error: refused };
-      room = this.createRoom('single', null, ip, mapId, teamSize, view);
+      room = this.createRoom(mode, null, ip, mapId, mode === 'training' ? 1 : teamSize, view);
     } else if (code) {
       room = [...this.rooms.values()].find((r) => r.mode === 'multi' && r.code === code && r.state !== 'closed');
       if (room && !room.canJoin()) {

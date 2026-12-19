@@ -17,7 +17,11 @@ import { CharacterModel } from './scene/characters.js';
 import { Effects, createZoneMesh, createLootMesh, disposeObject } from './scene/effects.js';
 import { createRenderPipeline, setupLights } from './scene/pipeline.js';
 import { loadSettings, saveSettings, renderQuality, frameGate, WORLD_KEYS, PRESET_KEYS, DynamicResolution, hasStoredSettings, detectPreset, defaultSettings } from './graphics.js';
-import { applyPaperScene, applyMapMood } from './scene/paper.js';
+import { applyPaperScene } from './scene/paper.js';
+import { applyConditions, RainView, nextLightning, lightningCurve } from './scene/weather.js';
+import { matchConditions, sanitizeConditions, CLEAR_DAY } from '../../shared/conditions.js';
+import { TrainingStats, trainingKey } from './training.js';
+import { ACTIONS } from './keybinds.js';
 import { Predictor } from './prediction.js';
 import { NetClock, pickSnapshots, moveFactor, perfNetText } from './netclock.js';
 import { characterStats } from '../../shared/characters.js';
@@ -33,15 +37,21 @@ import { riverZ, CROSSING } from '../../shared/city.js';
 import { shinkansenSchedule, shinkansenAt, inShinkansenLane } from '../../shared/shinkansen.js';
 import { ShinkansenModel } from './scene/shinkansen.js';
 
+// Richtung zur Sonne bzw. zum Mond (Tageszeit, siehe setSunDirection) und Achsen der Schattenkarte
 const sunOffset = new THREE.Vector3(-60,48,-50);
-const lightRight = new THREE.Vector3(0,1,0).cross(sunOffset).normalize();
-const shadowAxes = [lightRight, sunOffset.clone().cross(lightRight).normalize()];
+const shadowAxes = [new THREE.Vector3(), new THREE.Vector3()];
+function updateShadowAxes() {
+  shadowAxes[0].set(0, 1, 0).cross(sunOffset).normalize();
+  shadowAxes[1].copy(sunOffset).cross(shadowAxes[0]).normalize();
+}
+updateShadowAxes();
 const MENU_SEED = 99;
 const CAM_DIST = 3.7;
 // Augenhöhe im Kopf der Figur (Kopfraum, m) und Abstand nach vorn in Blickrichtung, damit Kragen, Schal und
 // Haare nicht ins Bild ragen
 const HEAD_EYE = new THREE.Vector3(0, 0.03, 0);
 const _paperEye = new THREE.Vector3();
+const _flashCol = new THREE.Color('#e8eeff');
 const EYE_AHEAD = 0.12;
 // Sekunden, in denen die Kamera nach dem Absprung vom Drachen in den Kopf der Figur fährt
 const HEAD_BLEND_JUMP = 1.1;
@@ -143,7 +153,11 @@ export class Game {
     const lights = setupLights(this.scene);
     this.sun = lights.sun;
     this.hemi = lights.hemi;
+    this.bounce = lights.bounce;
     applyPaperScene(this);
+    this.rain = new RainView(this.scene); // Regen (nur in Partien mit Regenwetter)
+    this.flashT = -1; // Blitz: Zeit seit dem Aufleuchten (< 0: kein Blitz)
+    this.nextFlash = 0;
     this.effects = new Effects(this.scene);
     this.rockets = new RocketView(this.scene, this.effects);
     this.grenades = new GrenadeView(this.scene, this.effects);
@@ -171,6 +185,7 @@ export class Game {
     window.addEventListener('resize', () => this.resize());
     this.resize();
     input.on('click', () => this.onClick());
+    window.addEventListener('keydown', (e) => this.onTrainingKey(e));
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -194,6 +209,7 @@ export class Game {
     this.pipeline = createRenderPipeline(this.renderer, this.scene, this.camera, this.quality);
     this.dynRes?.reset(); // neue Einstellungen: wieder bei voller Auflösung anfangen
     this.effects.amount = this.quality.particles;
+    if (this.rain?.amount) this.rain.setAmount(this.rain.amount, this.quality.particles ?? 1);
     const size = this.quality.shadows || 512;
     this.sun.castShadow = this.quality.shadows > 0;
     if (this.sun.shadow.mapSize.x !== size) {
@@ -269,7 +285,8 @@ export class Game {
       const world = createWorld(MENU_SEED);
       const group = buildWorldMesh(world, this.quality);
       this.scene.add(group);
-      applyMapMood(this, world);
+      this.conditions = CLEAR_DAY; // Charakterstudio immer bei Tag und klarem Himmel
+      applyConditions(this, world, group, CLEAR_DAY);
       this.menu = { world, group, models: new Map(), t: 0, selected: null, angle:0, drag:0 };
       this.camera.fov = 30;
       this.camera.updateProjectionMatrix();
@@ -340,7 +357,7 @@ export class Game {
     this.camera.position.set(0, y + 0.07, -5.6 - menu.dist);
     this.camera.lookAt(0, y, -5.6);
     this.camera.userData.focusDistance = menu.dist;
-    this.sun.position.set(-60, 48, -50);
+    this.sun.position.copy(sunOffset);
     this.sun.target.position.set(0, 0, 0);
     this.animateWorld(menu.group);
     this.effects.update(dt, this.camera.position, this.time);
@@ -348,10 +365,87 @@ export class Game {
     this.pipeline.render();
   }
 
+  // Name und Entfernung einer getroffenen Zielfigur (Trainingsplatz)
+  trainingTarget(id) {
+    const p = this.players?.get(id);
+    const me = this.local;
+    const dist = p && me ? Math.hypot(p.pos.x - me.x, p.pos.y - me.y, p.pos.z - me.z) : 0;
+    return { name: p?.name ?? '?', dist };
+  }
+
+  updateTrainingPanel() {
+    if (!this.training.dirty) return;
+    this.training.dirty = false;
+    const el = document.getElementById('training-panel');
+    if (el) el.innerHTML = this.training.html(this.conditions);
+  }
+
+  // Trainingsplatz: N = Tageszeit, B = Wetter, K = Statistik zurücksetzen (nur wenn die Taste sonst frei ist)
+  onTrainingKey(e) {
+    if (!this.active || !this.training || !this.input.locked || e.repeat) return;
+    if (ACTIONS.some((a) => this.input.binds.get(a.id, 0) === e.code || this.input.binds.get(a.id, 1) === e.code)) return;
+    const next = trainingKey(e.code, this.conditions);
+    if (!next) return;
+    if (next === 'reset') this.training.reset();
+    else {
+      this.setConditions(next);
+      this.training.dirty = true;
+    }
+  }
+
+  // Tageszeit und Wetter anwenden (Partiestart, Trainingsplatz: per Taste umschaltbar)
+  setConditions(cond) {
+    this.conditions = sanitizeConditions(cond);
+    applyConditions(this, this.world, this.worldGroup, this.conditions);
+    this.rain.setAmount(this.atmo.rain, this.quality.particles ?? 1);
+    this.sfx.setWeather?.({ rain: this.atmo.rain, night: this.conditions.time === 'night' });
+    this.flashT = -1;
+  }
+
+  // Sonne bzw. Mond aus dieser Richtung (Schatten folgen ihr)
+  setSunDirection(dir) {
+    sunOffset.copy(dir).normalize().multiplyScalar(90);
+    updateShadowAxes();
+  }
+
+  // Regen um die Kamera und Blitze mit Donner (nur bei Regen)
+  updateWeather(dt) {
+    const A = this.atmo;
+    if (!A?.rain) return;
+    this.weatherT = (this.weatherT ?? 0) - dt;
+    if (this.weatherT <= 0) {
+      // Unter einem Dach regnet es nicht (Strahl nach oben, viermal pro Sekunde)
+      this.weatherT = 0.25;
+      const c = this.camera.position;
+      this.underRoof = Boolean(this.world) && raycastWorld(this.world, c.x, c.y, c.z, 0, 1, 0, 25) < 25;
+    }
+    const light = this.conditions.time === 'night' ? 0.35 : 1;
+    this.nextFlash -= dt;
+    if (this.nextFlash <= 0) {
+      this.nextFlash = nextLightning();
+      this.flashT = 0;
+      // Donner kommt je nach Entfernung des (gedachten) Blitzes 0,6–3 s später
+      this.sfx.thunder?.(0.6 + Math.random() * 2.4);
+    }
+    let flash = 0;
+    if (this.flashT >= 0) {
+      this.flashT += dt;
+      flash = lightningCurve(this.flashT);
+      if (this.flashT > 1) this.flashT = -1;
+    }
+    // Blitz: Himmelslicht und Dunst kurz hell
+    this.hemi.intensity = A.hemiI * (1 + flash * (this.conditions.time === 'night' ? 2.2 : 0.9));
+    this.scene.fog.color.copy(A.fog).lerp(_flashCol, flash * 0.35);
+    const sky = this.paperSky?.material?.uniforms;
+    if (sky) sky.uHazeCol.value.copy(A.hazeCol).lerp(_flashCol, flash * 0.5);
+    this.rain.update(dt, this.time, Math.min(1, light + flash), this.underRoof);
+  }
+
   animateWorld(group) {
     this.paperSky.position.copy(this.camera.position);
     this.paperClouds.userData.animate(this.time);
-    const rangeScale = this.quality.viewRange ?? 1;
+    // Nebel und Regen: Fernes verschwindet ohnehin im Dunst, also früher ausblenden (spart Rechenzeit)
+    const rangeScale = (this.quality.viewRange ?? 1) * (this.active ? this.atmo?.rangeK ?? 1 : 1);
     for (const mesh of group.children) {
       if (mesh.userData.range) {
         const {center,radius} = mesh.boundingSphere;
@@ -435,8 +529,12 @@ export class Game {
     this.world = createWorld(data.seed, data.map);
     this.worldGroup = buildWorldMesh(this.world, this.quality);
     this.scene.add(this.worldGroup);
-    applyMapMood(this, this.world);
     this.sfx.startAmbience(this.world.map?.kind === 'city' ? 'city' : 'valley');
+    // Tageszeit und Wetter der Partie (vom Server; ältere Server schicken es nicht: gleiche Rechnung aus dem Seed)
+    this.setConditions(data.cond ? sanitizeConditions(data.cond) : matchConditions(data.seed, data.map));
+    this.training = data.mode === 'training' ? new TrainingStats() : null;
+    this.nextFlash = nextLightning();
+    this.flashT = -1;
     this.ambienceT = 0;
     this.ambienceInfo = null;
     this.zoneMesh = createZoneMesh();
@@ -594,6 +692,8 @@ export class Game {
     this.sfx.stopAmbience();
     this.vehicles = null;
     this.effects.clear();
+    this.rain.setAmount(0);
+    this.atmo = null;
     this.rockets.clear();
     this.grenades.clear();
     this.heldGren.cancel();
@@ -778,6 +878,7 @@ export class Game {
   }
 
   handleFx(f) {
+    if (this.training) this.training.onFx(f, this.myId, (id) => this.trainingTarget(id));
     if (f.k === 'dn' || f.k === 'rs' || f.k === 'rv') {
       this.handleTeamFx(f);
       return;
@@ -1222,6 +1323,7 @@ export class Game {
 
   onFeed(feed) {
     if (!this.active || feed.down) return; // Niederschlagen ist noch kein Ausscheiden
+    if (this.training && feed.training && feed.killerId === this.myId) this.training.onDown();
     if (feed.victimId === this.myId) this.killerId = feed.killerId;
     if (this.spectateId === feed.victimId) {
       // Im Team zuerst einem anderen Teammitglied zuschauen
@@ -2373,9 +2475,10 @@ export class Game {
     this.effects.update(dt, this.camera.position, this.time);
     this.animateWorld(this.worldGroup);
     this.updateAmbienceSound(dt);
+    this.updateWeather(dt);
     if (this.zone && this.zoneMesh) {
       const w = this.zoneMesh.wall;
-      w.visible = this.zone.r > 0.3;
+      w.visible = this.zone.r > 0.3 && this.mode !== 'training';
       w.position.set(this.zone.cx, 40, this.zone.cz);
       w.scale.set(Math.max(0.3, this.zone.r), 1, Math.max(0.3, this.zone.r));
       this.zoneMesh.material.uniforms.uTime.value = this.time;
@@ -2467,7 +2570,8 @@ export class Game {
     // Am Steuer oder als Mitfahrer: kein Aufnehmen, kein Wiederbeleben
     const drive = this.myAlive && !this.ended ? this.local?.drive || (this.local?.passenger ? this.myPassengerSeat()?.car : null) : null;
     hud.setSpeedLines(this.graphics.speedlines && this.myAlive && !!this.local && (this.local.sprinting || this.local.gliding || this.local.sliding || (!!drive && Math.abs(drive.speed) > 18)));
-    hud.setZone(this.zone);
+    if (this.training) this.updateTrainingPanel();
+    else hud.setZone(this.zone);
     hud.setAlive(this.aliveCount, this.total, selfP ? selfP.kills : 0, this.teamSize > 1 ? this.aliveTeams : null);
     hud.setMe(selfP?.name || '', this.teamSize > 1 ? this.mateColors.get(this.myId) : null);
     this.updateTeamHud(me);

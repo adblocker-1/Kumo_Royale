@@ -43,7 +43,8 @@ export function sanitizeMap(raw) {
 }
 
 export function sanitizeMode(raw) {
-  return raw === 'multi' ? 'multi' : 'single';
+  if (raw === 'multi' || raw === 'training') return raw;
+  return 'single';
 }
 
 // Raumcodes: 4–8 Zeichen A–Z/0–9, sonst kein Code (öffentliches Matchmaking)
