@@ -6,6 +6,18 @@
 
 export const CHANGELOG = [
   {
+    version: '1.41.0',
+    date: '2026-12-19',
+    title: 'Pings, party, friends and chat',
+    changes: [
+      { type: 'neu', text: 'Pings: press the middle mouse button or Q to mark what you aim at. Enemies, loot, vehicles and places each get their own marker with the distance. In Duo and Squad your team sees your markers on screen, on the minimap and on the big map, and AI teammates run to a marked place.' },
+      { type: 'neu', text: 'Chat: press Enter in a match to write to your team (in Solo to everyone). The lobby has its own chat, and a party can chat in the menu.' },
+      { type: 'neu', text: 'Friends: signed-in players can add friends by username in the new “Friends” menu, see who is online, in a lobby or in a match, and invite them to a party or a private lobby.' },
+      { type: 'neu', text: 'Party: create a party (up to 4 players, guests too) and share its code. When the party leader starts, everyone comes along into the same match, and in Duo and Squad into the same team.' },
+      { type: 'neu', text: 'Private lobbies: “+ Private lobby” creates a lobby with its own code. It waits until the host starts it, and the host can still change the map and the mode in the lobby.' },
+    ],
+  },
+  {
     version: '1.40.1',
     date: '2026-12-18',
     title: 'No white border around players',

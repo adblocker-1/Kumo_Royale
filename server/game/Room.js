@@ -5,7 +5,11 @@ import {
   PICKUP_RANGE, HEADSHOT_HEIGHT, MEDKIT_HEAL, ARMOR_PICKUP,
   DOWN_HP, DOWN_BLEED, REVIVE_SECONDS, REVIVE_RANGE, REVIVE_HP, CLIMB_REGRIP,
 } from '../../shared/constants.js';
-import { sanitizeTeamSize, teamForIndex } from '../../shared/teams.js';
+import { sanitizeTeamSize, teamForIndex, teamPlayerCount } from '../../shared/teams.js';
+import {
+  arrangeTeams, sanitizeChat, TokenBucket, CHAT_BURST, CHAT_REFILL, PING_KINDS, PING_RANGE, PING_BURST, PING_REFILL, PING_SECONDS,
+} from '../../shared/social.js';
+import { sanitizeMap } from './validation.js';
 import { sanitizeView } from '../../shared/view.js';
 import { CHARACTER_IDS, BOT_NAMES, characterStats } from '../../shared/characters.js';
 import { WEAPON_IDS, weaponIndex, weaponStats, clampRarity, BASE_WEAPONS, damageAtDistance, addBloom, decayBloom, spreadFactor, aimSpreadFactor, ammoFromBox, capAmmo, magOf, canReload, reloadCount, reloadTime, RARITY_MOD } from '../../shared/weapons.js';
@@ -35,6 +39,8 @@ import {
 import { STREET_LINES, streetWidth, RAIL, PARK, RIVER, riverZ } from '../../shared/city.js';
 
 const MAX_QUEUE = 12;
+// Private Lobbys (mit Code) starten erst, wenn die gastgebende Person es will. Bleibt eine so lange liegen, wird sie geschlossen.
+export const PRIVATE_LOBBY_SECONDS = 30 * 60;
 const MAX_TOKENS = 5;
 const IDLE_AFTER = 0.3; // Sekunden ohne Eingabe -> Server simuliert Leerlauf (Schwerkraft/Gleiten)
 const END_SCREEN_SECONDS = 12;
@@ -88,6 +94,7 @@ export class Room {
    * @param {boolean} [opts.fillBots]
    * @param {number} [opts.teamSize] 1 = Solo, 2 = Duo, 4 = Squad
    * @param {string} [opts.view] immer 'first' (nur Ich-Perspektive, seit 1.35.0)
+   * @param {() => number} [opts.now] Uhr für die Flutbegrenzung von Chat und Markierungen (Tests)
    */
   constructor(opts) {
     this.id = opts.id;
@@ -140,6 +147,15 @@ export class Room {
     this.vehicleList = []; // dieselben als Array (für die Schiebetests der Figuren)
     this.shinkansen = null; // Fahrplan des Zuges auf der Hochbahn (nur Tokio)
     this.train = { phase: 0 }; // Zustand des Zuges in diesem Tick (shinkansenAt)
+    this.lobbyAge = 0; // Sekunden in der Lobby (private Lobbys schließen nach PRIVATE_LOBBY_SECONDS)
+    this.now = opts.now || (() => Date.now());
+    this.nextMarkId = 1;
+    this.teamPings = new Map(); // Team -> zuletzt markierter Ort { x, z, until } (für die KI im Team)
+  }
+
+  // Private Lobby: Code-Raum im Mehrspieler. Startet nur auf Wunsch der gastgebenden Person (oder wenn voll).
+  get isPrivate() {
+    return this.mode === 'multi' && !!this.code;
   }
 
   // ---------- Verwaltung ----------
@@ -152,8 +168,21 @@ export class Room {
     return [...this.players.values()].filter((p) => !p.isBot && p.connected);
   }
 
-  canJoin() {
-    return (this.state === 'lobby' || this.state === 'countdown') && this.humans.length < this.maxPlayers;
+  // Können n Menschen (gemeinsam eine Party mit Schlüssel party, sonst allein) noch beitreten?
+  // Duo/Squad: Die Party muss geschlossen in ein Team passen.
+  canJoin(n = 1, party = null) {
+    if (this.state !== 'lobby' && this.state !== 'countdown') return false;
+    const humans = this.humans;
+    if (humans.length + n > this.maxPlayers) return false;
+    if (this.teamSize <= 1 || n <= 0) return true;
+    const list = [...humans, ...Array.from({ length: n }, () => ({ party: n > 1 ? party ?? '__group' : null }))];
+    return arrangeTeams(list, this.teamSize, this.maxPlayers / this.teamSize) !== null;
+  }
+
+  // Team-Nummern der Menschen in Beitrittsreihenfolge (Partys zusammen, siehe arrangeTeams)
+  humanTeams(humans = this.humans) {
+    return arrangeTeams(humans, this.teamSize, Math.max(1, Math.floor(this.maxPlayers / this.teamSize)))
+      || humans.map((_, i) => teamForIndex(i, this.teamSize));
   }
 
   createPlayer({ name, character, isBot, socketId }) {
@@ -188,9 +217,11 @@ export class Room {
   }
 
   // account = { id, name } bei angemeldeten Spielern (Rangliste), sonst null (Gast)
-  addHuman(socketId, name, character, account = null) {
+  // party = Schlüssel der Party (gleiche Schlüssel kommen ins selbe Team), null = allein
+  addHuman(socketId, name, character, account = null, party = null) {
     const p = this.createPlayer({ name: this.uniqueName(name), character, isBot: false, socketId });
     p.account = account;
+    p.party = party;
     this.bySocket.set(socketId, p);
     if (this.hostId === null) this.hostId = p.id;
     this.lobbyDirty = true;
@@ -255,6 +286,11 @@ export class Room {
 
   lobbyInfo() {
     const humans = this.humans;
+    const teams = this.humanTeams(humans);
+    // Partys in der Lobby durchnummerieren (gleiche Nummer = gleiche Party, 0 = allein)
+    const parties = new Map();
+    for (const p of humans) if (p.party != null && !parties.has(p.party)) parties.set(p.party, parties.size + 1);
+    const partyIndex = (p) => (p.party != null && humans.filter((q) => q.party === p.party).length > 1 ? parties.get(p.party) : 0);
     return {
       room: this.id,
       code: this.code,
@@ -265,13 +301,100 @@ export class Room {
       state: this.state,
       countdown: Math.ceil(this.countdown),
       lobbyTimer: Math.ceil(Math.max(0, this.lobbyTimer)),
+      private: this.isPrivate,
       hostId: this.hostId,
       max: this.maxPlayers,
       humans: humans.length,
       bots: this.fillBots ? Math.max(0, this.maxPlayers - humans.length) : 0,
-      // Menschen bilden in Beitrittsreihenfolge die ersten Teams, KI füllt den Rest
-      players: humans.map((p, i) => ({ id: p.id, name: p.name, character: p.character, team: teamForIndex(i, this.teamSize) })),
+      // Menschen bilden in Beitrittsreihenfolge die ersten Teams (Partys zusammen), KI füllt den Rest
+      players: humans.map((p, i) => ({ id: p.id, name: p.name, character: p.character, team: teams[i], party: partyIndex(p) })),
     };
+  }
+
+  // Private Lobby: Karte und Modus ändern (nur die gastgebende Person, nur vor dem Start)
+  configure(socketId, opts) {
+    const p = this.bySocket.get(socketId);
+    if (!p || p.id !== this.hostId) return { ok: false, error: 'Only the host can change the match.' };
+    if (!this.isPrivate || this.state !== 'lobby') return { ok: false, error: 'The match can no longer be changed.' };
+    const data = opts && typeof opts === 'object' ? opts : {};
+    const map = getMap(sanitizeMap(data.map));
+    const team = sanitizeTeamSize(data.team);
+    const max = teamPlayerCount(map.maxPlayers, team);
+    const humans = this.humans;
+    if (humans.length > max) return { ok: false, error: `${map.name} has room for ${max} players in this mode.` };
+    if (team > 1 && !arrangeTeams(humans, team, max / team)) return { ok: false, error: 'A party in this lobby is too big for this mode.' };
+    this.map = map;
+    this.teamSize = team;
+    this.maxPlayers = max;
+    this.lobbyDirty = true;
+    return { ok: true };
+  }
+
+  // ---------- Chat und Markierungen ----------
+
+  // Chat: in der Lobby an alle, in der Partie ans eigene Team (Solo und nach dem Ende an alle)
+  chat(socketId, raw) {
+    const p = this.bySocket.get(socketId);
+    if (!p) return false;
+    const text = sanitizeChat(raw);
+    if (!text) return false;
+    p.chatBucket ??= new TokenBucket(CHAT_BURST, CHAT_REFILL, this.now);
+    if (!p.chatBucket.take()) {
+      this.transport.toSocket(socketId, 'chat', { ch: 'sys', text: 'You are sending messages too fast.' });
+      return false;
+    }
+    let ch = 'all';
+    if (this.state === 'lobby' || this.state === 'countdown') ch = 'lobby';
+    else if (this.state === 'playing' && this.teamSize > 1) ch = 'team';
+    const msg = { ch, id: p.id, name: p.name, text };
+    for (const q of this.connectedHumans) {
+      if (ch === 'team' && q.team !== p.team) continue;
+      this.transport.toSocket(q.socketId, 'chat', msg);
+    }
+    return true;
+  }
+
+  // Markierung (Ping) ans eigene Team: { k: Art, t: Ziel-ID (Gegner, Beute, Fahrzeug), x, y, z: Ort }.
+  // Gegner, Beute und Fahrzeuge nimmt der Server an ihrer echten Stelle, nur der Ort kommt vom Client.
+  mark(socketId, raw) {
+    const p = this.bySocket.get(socketId);
+    if (!p || this.state !== 'playing' || !p.alive || this.teamSize <= 1) return null;
+    const data = raw && typeof raw === 'object' ? raw : {};
+    const k = PING_KINDS.includes(data.k) ? data.k : null;
+    if (!k) return null;
+    const target = Number.isInteger(data.t) ? data.t : 0;
+    let x;
+    let y;
+    let z;
+    if (k === 'enemy') {
+      const t = this.players.get(target);
+      if (!t || !t.alive || t.team === p.team) return null;
+      ({ x, y, z } = t);
+      y += 1;
+    } else if (k === 'loot') {
+      const it = this.loot.get(target);
+      if (!it) return null;
+      ({ x, y, z } = it);
+    } else if (k === 'vehicle') {
+      const v = this.vehicles.get(target);
+      if (!v || v.dead) return null;
+      ({ x, y, z } = v);
+    } else {
+      const half = this.map.half * 1.2;
+      const ok = (n, lim) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= lim;
+      if (!ok(data.x, half) || !ok(data.z, half) || !ok(data.y, 600)) return null;
+      ({ x, y, z } = data);
+    }
+    if (Math.hypot(x - p.x, z - p.z) > PING_RANGE + 30) return null;
+    p.markBucket ??= new TokenBucket(PING_BURST, PING_REFILL, this.now);
+    if (!p.markBucket.take()) return null;
+    const msg = { m: this.nextMarkId++, k, by: p.id, t: k === 'go' ? 0 : target, x: r2(x), y: r2(y), z: r2(z) };
+    // KI im Team läuft zu einem markierten Ort (Bot.js planFollow)
+    if (k === 'go') this.teamPings.set(p.team, { x, z, until: this.time + PING_SECONDS.go });
+    for (const q of this.connectedHumans) {
+      if (q !== p && q.team === p.team) this.transport.toSocket(q.socketId, 'mark', msg);
+    }
+    return msg;
   }
 
   // ---------- Eingaben ----------
@@ -299,7 +422,14 @@ export class Room {
     this.tickCount++;
     switch (this.state) {
       case 'lobby':
-        if (this.mode === 'multi' && this.humans.length > 0) {
+        this.lobbyAge += dt;
+        if (this.isPrivate) {
+          // Private Lobby: kein Startzähler, die gastgebende Person startet
+          if (this.lobbyAge > PRIVATE_LOBBY_SECONDS) {
+            this.close('the private lobby was open for too long');
+            break;
+          }
+        } else if (this.mode === 'multi' && this.humans.length > 0) {
           this.lobbyTimer -= dt;
           if (this.lobbyTimer <= 0) this.beginCountdown(3);
         }
@@ -402,12 +532,28 @@ export class Room {
     this.log.info?.(`[Raum ${this.id}] Partie gestartet: ${humanCount} Mensch(en), ${this.players.size - humanCount} KI`);
   }
 
-  // Teams in Beitrittsreihenfolge bilden: zuerst die Menschen, dann die KI (Solo: jeder für sich)
+  // Teams bilden: zuerst die Menschen in Beitrittsreihenfolge (Partys zusammen), dann füllt die KI die
+  // freien Plätze von vorn auf (Solo: jeder für sich)
   assignTeams() {
     this.teams = new Map();
-    let i = 0;
-    for (const p of this.players.values()) {
-      p.team = teamForIndex(i++, this.teamSize);
+    const all = [...this.players.values()];
+    const humans = all.filter((p) => !p.isBot);
+    const size = this.teamSize;
+    const teamCount = Math.max(1, Math.ceil(all.length / size));
+    const arranged = arrangeTeams(humans, size, teamCount) || humans.map((_, i) => teamForIndex(i, size));
+    const used = new Map();
+    humans.forEach((p, i) => {
+      p.team = arranged[i];
+      used.set(p.team, (used.get(p.team) || 0) + 1);
+    });
+    let t = 1;
+    for (const p of all) {
+      if (!p.isBot) continue;
+      while ((used.get(t) || 0) >= size) t++;
+      p.team = t;
+      used.set(t, (used.get(t) || 0) + 1);
+    }
+    for (const p of [...all].sort((a, b) => a.team - b.team)) {
       if (!this.teams.has(p.team)) this.teams.set(p.team, []);
       this.teams.get(p.team).push(p);
     }

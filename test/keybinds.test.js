@@ -106,3 +106,36 @@ test('Neue Aktion nach Update: Standardtaste nur, wenn sie nicht schon belegt is
   assert.deepEqual(binds.map.aim, ['', ''], 'Rechtsklick bleibt beim Schießen');
   assert.equal(binds.actionFor('Mouse2'), 'fire');
 });
+
+test('Markieren (mittlere Maustaste/Q) und Chat (Enter): einmaliges Ereignis, Chatzeile sperrt Spieltasten', (t) => {
+  fakeBrowser(t);
+  const input = lockedInput();
+  const seen = [];
+  input.on('ping', () => seen.push('ping'));
+  input.on('chat', () => seen.push('chat'));
+  input.press('Mouse1', true, false);
+  input.press('Mouse1', false, false);
+  input.onKey({ code: 'KeyQ', preventDefault() {} }, true);
+  input.onKey({ code: 'KeyQ', preventDefault() {} }, true);
+  input.onKey({ code: 'KeyQ', repeat: true, preventDefault() {} }, true);
+  input.onKey({ code: 'Enter', preventDefault() {} }, true);
+  assert.deepEqual(seen, ['ping', 'ping', 'ping', 'chat'], 'gehaltene Taste (repeat) markiert nicht dauernd');
+  assert.equal(input.sample(), 0, 'keine Tastenbits für den Server');
+  // Alte gespeicherte Belegung ohne die neuen Aktionen: Standardtasten kommen dazu, wenn frei
+  input.onKey({ code: 'KeyW', preventDefault() {} }, true);
+  input.beginTyping();
+  assert.equal(input.sample(), 0, 'Chatzeile offen: gehaltene Tasten sind losgelassen');
+  input.onKey({ code: 'KeyW', preventDefault() {} }, true);
+  input.press('Mouse0', true, false);
+  assert.equal(input.sample(), 0, 'beim Tippen keine Spieltasten');
+  input.endTyping();
+  input.onKey({ code: 'KeyW', preventDefault() {} }, true);
+  assert.equal(input.sample(), KEY.FWD);
+});
+
+test('Neue Aktionen in alter Belegung: Standardtasten nur, wenn sie frei sind', (t) => {
+  fakeBrowser(t, { 'kumo.keys': JSON.stringify({ reload: ['KeyQ', ''] }) });
+  const binds = new Keybinds();
+  assert.deepEqual(binds.map.ping, ['Mouse1', ''], 'Q gehört schon dem Nachladen');
+  assert.deepEqual(binds.map.chat, ['Enter', '']);
+});

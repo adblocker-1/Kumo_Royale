@@ -50,6 +50,26 @@ export class Net {
     this.socket.connect();
   }
 
+  // Nachricht ohne Antwort (Chat, Markierung)
+  send(ev, data) {
+    if (this.socket.connected) this.socket.emit(ev, data);
+  }
+
+  // Anfrage mit Antwort des Servers ({ ok, error, … }); ohne Verbindung oder nach Zeitlimit ein Fehler
+  request(ev, data) {
+    return new Promise((resolve) => {
+      if (!this.socket.connected) {
+        resolve({ ok: false, error: 'No connection to the server.' });
+        return;
+      }
+      const timer = setTimeout(() => resolve({ ok: false, error: 'The server did not answer.' }), 6000);
+      this.socket.emit(ev, data, (res) => {
+        clearTimeout(timer);
+        resolve(res || { ok: false });
+      });
+    });
+  }
+
   startNow() {
     this.socket.emit('startNow', () => {});
   }

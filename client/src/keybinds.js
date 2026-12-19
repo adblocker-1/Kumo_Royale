@@ -26,6 +26,8 @@ export const ACTIONS = [
   { id: 'slot4', label: 'Weapon 4 (Yuna only)', keys: ['Digit4', ''] },
   { id: 'scores', label: 'Player list', keys: ['Tab', ''] },
   { id: 'map', label: 'Big map', keys: ['KeyM', ''] },
+  { id: 'ping', label: 'Mark enemy, loot or place (ping)', keys: ['Mouse1', 'KeyQ'] },
+  { id: 'chat', label: 'Chat (team, lobby)', keys: ['Enter', ''] },
 ];
 
 // Tasten, die der Browser selbst braucht und die nicht belegt werden können

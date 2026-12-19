@@ -622,6 +622,27 @@ export class Sfx {
 
   // ---------- Teams (Duo/Squad) ----------
 
+  // Markierung (Ping): zwei helle Glockentöne, bei Gegnern tiefer und dringlicher
+  ping(kind = 'go') {
+    const v = this.voice(1, 0.5, 0.15);
+    if (!v) return;
+    const { out, t } = v;
+    if (kind === 'enemy') {
+      this.layerTone(out, t, { f: 740, dur: 0.09, gain: 0.13, type: 'square', lp: 2600 });
+      this.layerTone(out, t + 0.1, { f: 740, dur: 0.12, gain: 0.12, type: 'square', lp: 2600 });
+      return;
+    }
+    this.layerTone(out, t, { f: 1320, dur: 0.18, gain: 0.11, type: 'triangle' });
+    this.layerTone(out, t + 0.08, { f: 1760, dur: 0.3, gain: 0.09, type: 'sine' });
+  }
+
+  // Chatnachricht: leiser Papierklick
+  chatMessage() {
+    const v = this.voice(1, 0.15, 0);
+    if (!v) return;
+    this.layerTone(v.out, v.t, { f: vary(980, 0.03), dur: 0.05, gain: 0.07, type: 'triangle' });
+  }
+
   // Selbst niedergeschlagen: dumpfer Aufprall und absteigender Ton
   knocked() {
     const v = this.voice(1, 0.8, 0.2);

@@ -430,8 +430,11 @@ export class Hud {
 }
 
 export class Menu {
-  constructor({ onPlay, onCharacterChange, onInspect, onSensitivity, getGraphics, onGraphics }) {
+  constructor({ onPlay, onCharacterChange, onInspect, onSensitivity, getGraphics, onGraphics, onPrefs }) {
     this.onPlay = onPlay;
+    this.onPrefs = onPrefs; // Auswahl geändert (für die Party)
+    this.partyLock = null; // Text, solange die Party-Führung startet (Knöpfe gesperrt)
+    this.busy = false;
     this.onCharacterChange = onCharacterChange;
     this.selected = localStorage.getItem('kumo.char') || CHARACTERS[0].id;
     if (!CHARACTERS.some((c) => c.id === this.selected)) this.selected = CHARACTERS[0].id;
@@ -523,6 +526,11 @@ export class Menu {
 
     $('btn-single').addEventListener('click', () => this.play('single'));
     $('btn-multi').addEventListener('click', () => this.play('multi'));
+    // Neue private Lobby mit zufälligem Code (Karte und Modus wie gewählt, in der Lobby änderbar)
+    $('btn-private').addEventListener('click', () => {
+      this.error('');
+      this.onPlay('multi', { ...this.values(), code: '', private: true });
+    });
     $('code-input').addEventListener('input', (e) => {
       e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
     });
@@ -538,6 +546,7 @@ export class Menu {
     $('map-stage').style.setProperty('--map-img', `url('${import.meta.env.BASE_URL}${m.preview}')`);
     $('map-stage').dataset.map = m.id;
     this.updateHints();
+    this.onPrefs?.();
   }
 
   selectTeam(size) {
@@ -545,6 +554,7 @@ export class Menu {
     localStorage.setItem('kumo.team', String(this.team));
     for (const el of document.querySelectorAll('#team-list .team-card')) el.setAttribute('aria-checked', el.dataset.team === String(this.team));
     this.updateHints();
+    this.onPrefs?.();
   }
 
   // Untertitel der Startknöpfe passend zu Karte und Modus
@@ -567,6 +577,7 @@ export class Menu {
     const traits = characterTraits(id).map((t) => `<li class="${t.good ? 'pro' : 'con'}"><i aria-hidden="true">${t.good ? '+' : '−'}</i>${t.text}</li>`).join('');
     $('char-desc').innerHTML = `<h2>${c.name}</h2><span>${c.title}</span><ul class="char-traits" aria-label="Traits">${traits}</ul>`;
     this.onCharacterChange?.(id);
+    this.onPrefs?.();
   }
 
   values() {
@@ -586,8 +597,22 @@ export class Menu {
   }
 
   setBusy(busy) {
-    $('btn-single').disabled = busy;
-    $('btn-multi').disabled = busy;
+    this.busy = busy;
+    this.applyLock();
+  }
+
+  // In einer Party startet nur die Führung: text = Hinweis für alle anderen, null = frei
+  setPartyLock(text) {
+    this.partyLock = text;
+    this.applyLock();
+  }
+
+  applyLock() {
+    const off = this.busy || !!this.partyLock;
+    for (const id of ['btn-single', 'btn-multi', 'btn-private']) $(id).disabled = off;
+    $('code-input').disabled = !!this.partyLock;
+    // Party-Mitglied: Startknöpfe weg, der Party-Zettel sagt, wer startet
+    document.querySelector('#menu .launch').classList.toggle('party-follower', !!this.partyLock);
   }
 
   error(text) {
@@ -629,34 +654,73 @@ export class Menu {
 }
 
 export class LobbyView {
-  constructor({ onStartNow, onLeave }) {
+  constructor({ onStartNow, onLeave, onOptions }) {
     $('btn-start-now').addEventListener('click', onStartNow);
     $('btn-lobby-leave').addEventListener('click', onLeave);
+    // Private Lobby: Karte und Modus (nur die gastgebende Person kann sie ändern)
+    for (const m of Object.values(MAPS)) $('lobby-map').add(new Option(m.name, m.id));
+    for (const size of TEAM_SIZES) $('lobby-team').add(new Option(teamModeName(size), String(size)));
+    const change = () => onOptions?.({ map: $('lobby-map').value, team: Number($('lobby-team').value) });
+    $('lobby-map').addEventListener('change', change);
+    $('lobby-team').addEventListener('change', change);
+    $('lobby-copy').addEventListener('click', () => {
+      const code = $('lobby-code').textContent;
+      if (!code) return;
+      navigator.clipboard?.writeText(code).catch(() => {});
+      $('lobby-copy').textContent = 'Copied';
+      setTimeout(() => { $('lobby-copy').textContent = 'Copy'; }, 1400);
+    });
   }
 
   render(info, myId) {
     const single = info.mode === 'single';
-    const where = single ? 'Single player match' : info.code ? `Private room ${info.code}` : 'Public multiplayer lobby';
+    const isPrivate = !!info.private;
+    const host = info.hostId === myId;
+    const where = single ? 'Single player match' : isPrivate ? 'Private lobby' : info.code ? `Private room ${info.code}` : 'Public multiplayer lobby';
     const team = sanitizeTeamSize(info.team);
     $('lobby-title').textContent = `${where} · ${getMap(info.map).name} · ${teamModeName(team)}`;
     let status;
+    const count = `${info.humans} ${info.humans === 1 ? 'human' : 'humans'} + ${info.bots} AI = ${info.max} players${team > 1 ? ` in ${info.max / team} teams` : ''}`;
     if (info.state === 'countdown') status = `Match starts in ${info.countdown} …`;
     else if (single) status = 'Preparing match …';
-    else status = `${info.humans} ${info.humans === 1 ? 'human' : 'humans'} + ${info.bots} AI = ${info.max} players${team > 1 ? ` in ${info.max / team} teams` : ''} · Start in ${info.lobbyTimer}s`;
+    else if (isPrivate) status = `${count} · ${host ? 'start when everyone is here' : 'the host starts the match'}`;
+    else status = `${count} · Start in ${info.lobbyTimer}s`;
     $('lobby-status').textContent = status;
-    const players = info.players.map((p) => `<li>${team > 1 && p.team ? `<span class="team-tag">Team ${p.team}</span> ` : ''}${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${p.id === info.hostId ? ' ★' : ''}</li>`);
+
+    $('lobby-private').hidden = !isPrivate;
+    if (isPrivate) {
+      $('lobby-code').textContent = info.code || '';
+      const editable = host && info.state === 'lobby';
+      $('lobby-map').value = info.map;
+      $('lobby-team').value = String(team);
+      $('lobby-map').disabled = !editable;
+      $('lobby-team').disabled = !editable;
+    }
+
+    const players = info.players.map((p) => `<li>${team > 1 && p.team ? `<span class="team-tag">Team ${p.team}</span> ` : ''}`
+      + `${p.party ? `<span class="party-tag" title="Party ${p.party}">Party ${p.party}</span> ` : ''}`
+      + `${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${p.id === info.hostId ? ' ★' : ''}</li>`);
     // Viele KI-Plätze (bis zu 99) als eine Kachel zusammenfassen statt die Lobby zu fluten
     if (info.bots > 6) players.push(`<li class="bot">+ ${info.bots} AI opponents</li>`);
     else for (let i = 0; i < info.bots; i++) players.push('<li class="bot">AI opponent</li>');
     $('lobby-players').innerHTML = players.join('');
-    const teamNote = team > 1 ? ` Teams of ${team}: humans are grouped in the order they join, AI takes the free team slots.` : '';
+    const teamNote = team > 1 ? ` Teams of ${team}: parties stay together, everyone else is grouped in the order they join, AI takes the free team slots.` : '';
     $('lobby-notice').textContent = (info.humans <= 1
       ? (single
         ? `Single player: all ${info.bots} opponents are AI-controlled.`
         : `No other human players connected yet. All ${info.bots} free slots will be filled with AI opponents at the start.`)
       : `${info.humans} human players connected. All ${info.bots} free slots will be filled with AI opponents.`) + teamNote;
-    $('lobby-share').textContent = single ? '' : `Other devices: open ${window.location.origin}, choose “Multiplayer”${info.code ? ` and enter room code ${info.code}` : ' (without a room code)'}.`;
-    $('btn-start-now').classList.toggle('hidden', single || info.hostId !== myId || info.state !== 'lobby');
+    $('lobby-share').textContent = single
+      ? ''
+      : info.code
+        ? `Friends join with “Multiplayer” and room code ${info.code} on ${window.location.origin}.`
+        : 'Public lobby: other players join through “Multiplayer” without a room code.';
+    $('btn-start-now').classList.toggle('hidden', single || !host || info.state !== 'lobby');
+  }
+
+  // Fehlermeldung beim Ändern der privaten Lobby
+  error(text) {
+    $('lobby-error').textContent = text || '';
   }
 }
 

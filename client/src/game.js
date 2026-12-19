@@ -24,6 +24,7 @@ import { characterStats } from '../../shared/characters.js';
 import { VEHICLE_KINDS, ENTER_RANGE, hasCabin, vehicleStats, vehicleDistance, rayVehicle, seatPosition, leanOutSpot } from '../../shared/vehicles.js';
 import { VehicleModel } from './scene/vehicles.js';
 import { MateMarker } from './scene/mateMarker.js';
+import { Pings, pickPingTarget, pingInfo } from './pings.js';
 import { RocketView } from './scene/rockets.js';
 import { GrenadeView } from './scene/grenades.js';
 import { throwOrigin, throwVelocity, smokeBlocks, GRENADE_KINDS, THROW } from '../../shared/grenades.js';
@@ -427,6 +428,10 @@ export class Game {
   // ---------- Partie starten/beenden ----------
 
   start(data) {
+    // Markierungen (Pings) der letzten Partie entfernen
+    this.marks ??= new Pings(document.getElementById('pings'));
+    this.marks.clear();
+    this.markSeq = 0;
     this.cleanup();
     this.hideMenuScene();
     this.myId = data.you;
@@ -573,6 +578,7 @@ export class Game {
   }
 
   cleanup() {
+    this.marks?.clear();
     if (this.players) {
       for (const p of this.players.values()) {
         p.model.dispose();
@@ -1237,6 +1243,42 @@ export class Game {
       if (p && p.alive && id !== except) return p;
     }
     return null;
+  }
+
+  // ---------- Markierungen (Pings) ----------
+
+  // Eigene Markierung unter dem Fadenkreuz setzen (Taste Q / mittlere Maustaste). Im Team geht sie an alle
+  // Teammitglieder, im Solo sieht man sie nur selbst.
+  requestMark() {
+    if (!this.active || this.ended || !this.myAlive || !this.world || !this.players || !this.marks) return null;
+    this.camera.updateMatrixWorld();
+    const origin = this.camera.getWorldPosition(new THREE.Vector3());
+    const dir = this.camera.getWorldDirection(new THREE.Vector3());
+    const target = pickPingTarget({
+      world: this.world, origin, dir, players: this.players, myId: this.myId, mates: this.mates, loot: this.loot, vehicles: this.vehicles,
+    });
+    if (!target) {
+      this.hud.toast('Nothing to mark there, it is too far away.', 1500);
+      return null;
+    }
+    const m = { m: -(++this.markSeq), by: this.myId, ...target };
+    const color = this.mateColors.get(this.myId) || '#fff3a8';
+    const ping = this.marks.add(m, { name: 'You', ...pingInfo(m, { loot: this.loot, vehicles: this.vehicles, color }) });
+    this.sfx.ping(target.k);
+    if (this.teamSize > 1) {
+      const r = (v) => Math.round(v * 100) / 100;
+      this.net.socket?.emit('mark', { k: target.k, t: target.t, x: r(target.x), y: r(target.y), z: r(target.z) });
+    }
+    return ping;
+  }
+
+  // Markierung eines Teammitglieds (vom Server)
+  onMark(m) {
+    if (!this.active || !this.players || !this.marks || !m || !this.mates.has(m.by)) return null;
+    const from = this.players.get(m.by);
+    const ping = this.marks.add(m, { name: from?.name || '?', ...pingInfo(m, { loot: this.loot, vehicles: this.vehicles, color: this.mateColors.get(m.by) || '#fff3a8' }) });
+    if (ping) this.sfx.ping(m.k);
+    return ping;
   }
 
   // Große Karte (Taste M) auf- oder zuklappen. Nur lebend und solange die Partie läuft.
@@ -2553,6 +2595,12 @@ export class Game {
     for (const id of this.mates) {
       const p = this.players.get(id);
       if (p && p.alive && p.seen) markers.push({ x: p.pos.x, z: p.pos.z, color: p.downed ? '#c4392f' : this.mateColors.get(id), r: 4.5, ring: true });
+    }
+    // Markierungen (Pings): im Bild und als Raute auf den Karten
+    if (this.marks) {
+      this.camera.updateMatrixWorld();
+      this.marks.update(this.camera, selfP && this.myAlive ? selfP.pos : this.camera.position, this.loot);
+      markers.push(...this.marks.markers());
     }
     this.minimap.draw(selfP && this.myAlive ? { x: selfP.pos.x, z: selfP.pos.z } : null, this.input.yaw, this.zone, markers, dragonPos);
     this.updateHeldMap(dt, selfP, markers, dragonPos);

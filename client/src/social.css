@@ -1,0 +1,164 @@
+/* Teamspiel und Soziales (1.41.0): Markierungen, Chat, Freunde, Party, private Lobby, Einladungen.
+   Im Papier-Look wie der Rest: Karteikarten, Tusche, Stempel. */
+
+/* ---------- Markierungen (Pings) im Bild ---------- */
+#pings { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+#pings .ping {
+  position: absolute; left: 0; top: 0; display: flex; flex-direction: column; align-items: center;
+  margin: -46px 0 0 -60px; width: 120px; color: var(--pc); transition: opacity .3s;
+  filter: drop-shadow(0 1px 0 #fff8) drop-shadow(1px 2px 0 #2a211866);
+  animation: ping-in .35s ease-out;
+}
+#pings .ping svg {
+  width: 30px; height: 30px; fill: var(--pc); stroke: #1d1530; stroke-width: 1.4; stroke-linejoin: round;
+  animation: ping-pulse 1.2s ease-out 2;
+}
+#pings .ping .ping-label, #pings .ping .ping-dist {
+  font: 800 12px/1.2 var(--type, monospace); color: var(--ink, #2a2118); background: #f4ecd9ee;
+  border: 1.5px solid var(--ink, #2a2118); border-left: 4px solid var(--pc); padding: 1px 6px; white-space: nowrap;
+  max-width: 150px; overflow: hidden; text-overflow: ellipsis;
+}
+#pings .ping .ping-dist { font-size: 11px; margin-top: 2px; border-left-width: 1.5px; }
+#pings .ping.k-enemy .ping-label { color: #fff; background: #c4392f; border-color: #1d1530; }
+#pings .ping.edge .ping-label { display: none; }
+#pings .ping.edge { opacity: .9; }
+#pings .ping.edge svg { width: 24px; height: 24px; }
+#pings .ping.fading { opacity: .35; }
+@keyframes ping-in { from { transform-origin: center; opacity: 0; } to { opacity: 1; } }
+@keyframes ping-pulse { 0% { transform: scale(1.6); } 60% { transform: scale(.92); } 100% { transform: scale(1); } }
+#hud.map-open #pings { opacity: .35; }
+
+/* ---------- Chat ---------- */
+.chat .chat-log { list-style: none; margin: 0; padding: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.chat .chat-log li { font: 600 .82rem/1.35 var(--type, monospace); color: var(--ink, #2a2118); padding: 1px 0; }
+.chat .chat-log li b { font-weight: 800; }
+.chat .chat-log li.ch-sys { color: var(--ink-2, #5b4a36); font-style: italic; }
+.chat .chat-log li.ch-party b { color: var(--indigo, #2e4a7d); }
+.chat .chat-tag { font-size: .68rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2, #5b4a36); }
+.chat .chat-log li.ch-team .chat-tag { color: #2f8a64; }
+.chat .chat-log li.ch-ping .chat-tag { color: var(--stamp, #c4392f); }
+.chat .chat-form { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.chat .chat-form[hidden] { display: none; }
+.chat .chat-form input {
+  flex: 1; min-width: 0; padding: 6px 8px; font: 600 .85rem var(--type, monospace); color: var(--ink, #2a2118);
+  background: #fffdf4; border: 1.5px solid var(--ink, #2a2118); border-radius: 1px;
+}
+.chat .chat-form input:focus { outline: 2px solid var(--stamp, #c4392f); outline-offset: 1px; }
+
+/* Im Spiel: unten links über dem Team; Zeilen verblassen, offen mit Papierhintergrund */
+#hud .hud-chat { width: 100%; pointer-events: none; }
+#hud .hud-chat .chat-log { max-height: 9.5em; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+#hud .hud-chat .chat-log li {
+  align-self: flex-start; max-width: 100%; padding: 1px 7px; margin-top: 2px; background: #f4ecd9d9;
+  border-left: 3px solid var(--ink, #2a2118); transition: opacity .6s;
+}
+#hud .hud-chat .chat-log li.old { opacity: 0; }
+#hud .hud-chat.open { pointer-events: auto; }
+#hud .hud-chat.open .chat-log { max-height: 14em; overflow-y: auto; }
+#hud .hud-chat.open .chat-log li.old { opacity: .85; }
+#hud .hud-chat .chat-ch { font: 800 .7rem var(--type, monospace); text-transform: uppercase; color: #fff; background: #2f8a64; padding: 3px 6px; }
+
+/* Lobby und Party: fester Kasten */
+.lobby-chat, .social-chat { margin-top: 10px; }
+.lobby-chat .chat-log, .social-chat .chat-log {
+  height: 6em; padding: 6px 8px; background: #fffdf4aa; border: 1.5px dashed var(--ink-2, #5b4a36);
+}
+
+/* ---------- Hauptmenü: Freunde-Knopf, Party-Streifen, private Lobby ---------- */
+#menu .studio-bar button.social-open { position: relative; }
+.social-badge {
+  position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
+  font: 800 11px/18px var(--type, monospace); font-style: normal; text-align: center; color: #fff;
+  background: var(--stamp, #c4392f); box-shadow: 0 0 0 2px #f4ecd9;
+}
+.social-badge[hidden] { display: none; }
+#menu .room-row { display: flex; gap: 10px; align-items: center; }
+#menu .room-row .room { flex: 1; min-width: 0; gap: 8px; }
+#menu .room-row .room input { width: 58%; min-width: 0; }
+body.paper #menu .match-options .private-btn {
+  -webkit-mask: none; mask: none; flex: none; width: auto; height: auto; padding: 7px 10px; white-space: nowrap; font-style: normal;
+  font: 700 11px var(--type, monospace); text-transform: uppercase; letter-spacing: .03em; box-shadow: 2px 3px 0 #2a211840;
+}
+#menu .match-options button:disabled { opacity: .5; cursor: not-allowed; }
+.party-strip {
+  display: grid; gap: 2px; padding: 7px 10px; color: var(--ink, #2a2118); background: var(--grain, none), var(--note, #fbe9a3);
+  border-left: 5px solid var(--indigo, #2e4a7d); font: 600 .85rem/1.3 var(--type, monospace); box-shadow: 2px 3px 0 #2a211833;
+  transform: rotate(-.5deg);
+}
+.party-strip[hidden] { display: none; }
+.party-strip b { font-family: var(--serif, serif); font-style: italic; font-size: 1rem; }
+.party-strip small { color: var(--ink-2, #5b4a36); }
+/* Party-Mitglied (nicht die Führung): statt der Startknöpfe der Party-Zettel */
+#menu .launch.party-follower :is(#btn-single, #btn-multi, .room-row) { display: none; }
+#menu .launch.party-follower .party-strip { padding: 14px 14px; font-size: .92rem; }
+#menu .launch.party-follower .party-strip small { color: var(--indigo, #2e4a7d); font-weight: 700; font-size: .9rem; }
+
+/* ---------- Dialog „Friends & party“ ---------- */
+#menu dialog.social { width: min(94vw, 860px); }
+.social-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 8px; }
+.social-cols h3 { margin: 0 0 8px; }
+.social-row { display: flex; gap: 8px; margin: 10px 0; }
+.social-row input {
+  flex: 1; min-width: 0; padding: 7px 9px; font: 700 .9rem var(--type, monospace); color: var(--ink, #2a2118);
+  background: #fffdf4; border: 1.5px solid var(--ink, #2a2118); border-radius: 1px; text-transform: none;
+}
+#party-code-input { text-transform: uppercase; letter-spacing: .12em; }
+#menu dialog.social .small-btn { width: auto; padding: 6px 10px; font-size: .74rem; cursor: pointer; }
+#menu dialog.social .small-btn.ghost { border-style: dotted; box-shadow: none; opacity: .8; }
+#menu dialog.social .small-btn.sure { color: #fff; background: var(--stamp, #c4392f); opacity: 1; }
+.party-code { display: flex; gap: 10px; align-items: center; margin: 0 0 8px; font: 700 .85rem var(--type, monospace); }
+.party-code b, .lobby-code b {
+  font: 800 1.35rem var(--type, monospace); letter-spacing: .16em; color: var(--stamp, #c4392f);
+  border: 2.5px double var(--stamp, #c4392f); padding: 0 8px; transform: rotate(-2deg); display: inline-block;
+}
+.party-members, .friend-list, .lobby-friends { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.party-members li, .friend-list li, .lobby-friends li {
+  display: flex; gap: 8px; align-items: center; padding: 6px 8px; background: #fffdf4b3; border: 1px solid #2a211833;
+  font: 600 .85rem var(--type, monospace);
+}
+.party-members li > span, .friend-list li > span, .lobby-friends li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.party-members li small, .friend-list li small { color: var(--ink-2, #5b4a36); font-size: .74rem; }
+.party-members li em { color: var(--stamp, #c4392f); font-style: normal; font-size: .74rem; }
+.party-members li.leader { border-left: 4px solid var(--stamp, #c4392f); }
+.friend-list { margin-top: 8px; }
+.friend-list li .dot { width: 9px; height: 9px; border-radius: 50%; background: #9aa0a6; border: 1px solid #2a2118; flex: none; }
+.friend-list li.on .dot { background: #3aa66b; }
+.friend-list li.off { opacity: .75; }
+.friend-list li.empty { border-style: dashed; background: none; }
+.friend-list.incoming li { background: var(--note, #fbe9a3); border-color: #2a211866; }
+#party-leave { margin-top: 10px; }
+.social-msg, .social-error { min-height: 1.2em; margin: 6px 0; font: 700 .82rem var(--type, monospace); color: #2f8a64; }
+.social-error, .social-msg.bad { color: var(--stamp, #c4392f); }
+@media (max-width: 760px) { .social-cols { grid-template-columns: 1fr; } }
+
+/* ---------- Lobby: private Lobby ---------- */
+.lobby-private { margin: 6px 0 12px; padding: 10px 12px; background: #fffdf499; border: 1.5px dashed var(--ink-2, #5b4a36); }
+.lobby-private[hidden] { display: none; }
+.lobby-code { display: flex; gap: 10px; align-items: center; margin: 0 0 8px; font: 700 .85rem var(--type, monospace); }
+.lobby-options { display: flex; flex-wrap: wrap; gap: 14px; }
+.lobby-options label { display: flex; gap: 8px; align-items: center; font: 700 .8rem var(--type, monospace); text-transform: uppercase; }
+.lobby-options select { padding: 4px 6px; font: 700 .85rem var(--type, monospace); color: var(--ink, #2a2118); background: #fffdf4; border: 1.5px solid var(--ink, #2a2118); }
+.lobby-options select:disabled { opacity: .7; }
+.lobby-invite { margin-top: 10px; }
+.lobby-invite[hidden] { display: none; }
+.lobby-friends { margin-top: 4px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.lobby-friends .small-btn { width: auto; padding: 4px 8px; font-size: .7rem; }
+.lobby-players .party-tag { font-size: .7rem; padding: 1px 5px; color: #fff; background: var(--indigo, #2e4a7d); border-radius: 2px; }
+
+/* ---------- Einladungen (oben in der Mitte unter der Kopfzeile, nicht während einer Partie) ---------- */
+.invites { position: fixed; left: 50%; top: clamp(78px, 11vh, 118px); transform: translateX(-50%); z-index: 40; display: grid; gap: 10px; width: min(380px, 90vw); }
+body.in-match .invites { display: none; }
+.invite {
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; color: var(--ink, #2a2118);
+  background: var(--grain, none), var(--note, #fbe9a3); box-shadow: 3px 5px 0 #2a211833, 0 12px 26px #1a10063d;
+  border-left: 5px solid var(--stamp, #c4392f); transform: rotate(.6deg); animation: invite-in .3s ease-out;
+}
+.invite p { flex: 1 1 100%; margin: 0; font: 600 .86rem/1.35 var(--type, monospace); }
+.invite .small-btn { width: auto; padding: 5px 12px; font-size: .74rem; cursor: pointer; }
+@keyframes invite-in { from { transform: translateY(-18px) rotate(.6deg); opacity: 0; } }
+/* Formulare im Dialog nicht wie das Schließen-Kreuz nach rechts schieben */
+#menu dialog.social form:not([method="dialog"]) { float: none; }
+#menu dialog.social .chat-form button, #menu dialog.social .social-row button { font-size: .74rem; }
+/* Karte und Modus wählt die Party-Führung: beim Mitglied nur blass sichtbar */
+#menu .launch.party-follower :is(#map-list, #team-list) { opacity: .4; pointer-events: none; filter: grayscale(.6); }
+.lobby-private .social-error:empty { display: none; }

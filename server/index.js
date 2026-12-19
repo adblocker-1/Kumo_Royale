@@ -7,6 +7,7 @@ import { Server } from 'socket.io';
 import { config } from './config.js';
 import { openDatabase } from './db.js';
 import { RoomManager } from './game/RoomManager.js';
+import { Social } from './social.js';
 import { sanitizeInput, sanitizeInputBatch, sanitizeName, defaultName } from './game/validation.js';
 import { createAuthRouter } from './authRoutes.js';
 import { legalPages } from './legal.js';
@@ -93,6 +94,16 @@ const io = new Server(server, {
 
 const manager = new RoomManager({ io, db, log, config });
 manager.start();
+// Freundesliste, Party und Einladungen
+const social = new Social({ db, manager, log, send: (sid, ev, data) => io.to(sid).emit(ev, data) });
+manager.onRoomState = (room, before) => {
+  // Nur Beginn und Ende der Partie sind für andere interessant (Lobby → Partie → Ergebnis)
+  if (room.state !== 'playing' && before !== 'playing') return;
+  for (const p of room.players.values()) {
+    const s = !p.isBot && p.socketId ? io.sockets.sockets.get(p.socketId) : null;
+    if (s) social.touch(s);
+  }
+};
 
 const connectionsPerIp = new Map();
 
@@ -117,6 +128,7 @@ io.on('connection', (socket) => {
   socket.data.guestName = defaultName();
   const account = db.sessionAccount(socket.data.sessionHash);
   socket.emit('session', { account: account ? { name: account.name } : null, guestName: socket.data.guestName });
+  social.connect(socket, account);
 
   // Einfache Flutbegrenzung: max. 90 Nachrichten pro Sekunde und Verbindung
   let windowStart = Date.now();
@@ -153,7 +165,29 @@ io.on('connection', (socket) => {
         reply({ ok: false, error: 'Outdated game version, please reload the page.' });
         return;
       }
+      const party = social.partyOf(socket);
+      if (party && party.members.length > 1) {
+        // Party: Die Führung startet für alle, die anderen kommen automatisch mit
+        if (party.leader !== socket.id) {
+          reply({ ok: false, error: 'You are in a party: the party leader starts the match. Leave the party to play alone.' });
+          return;
+        }
+        const members = social.partyClients(party);
+        const results = manager.joinGroup(
+          members.map((c, i) => ({ socket: c.socket, character: i === 0 ? payload?.character : c.character })),
+          payload,
+          party.code,
+        );
+        members.forEach((c, i) => {
+          if (i > 0 && results[i].ok) c.socket.emit('partyJoined', results[i]);
+        });
+        reply(results[0]);
+        social.pushParty(party);
+        for (const c of members) if (c.account) social.notifyFriends(c.account.id);
+        return;
+      }
       reply(manager.join(socket, payload));
+      social.touch(socket);
     } catch (err) {
       log.error(`[Socket] join-Fehler: ${err.stack || err.message}`);
       reply({ ok: false, error: 'Internal error while joining.' });
@@ -192,9 +226,42 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Private Lobby: Karte und Modus ändern (nur die gastgebende Person)
+  socket.on('lobbyOptions', (payload, ack) => {
+    try {
+      const res = manager.configure(socket, payload);
+      if (typeof ack === 'function') ack(res);
+    } catch (err) {
+      log.error(`[Socket] lobbyOptions-Fehler: ${err.message}`);
+    }
+  });
+
+  // Chat: in Lobby und Partie an den Raum (der Raum wählt Lobby, Team oder alle), im Menü an die Party
+  socket.on('chat', (payload) => {
+    try {
+      const text = payload && typeof payload === 'object' ? payload.text : null;
+      if (payload?.to === 'party') social.partyChat(social.clients.get(socket.id), { text });
+      else manager.chat(socket, text);
+    } catch (err) {
+      log.error(`[Socket] chat-Fehler: ${err.message}`);
+    }
+  });
+
+  // Markierung (Ping) ans eigene Team
+  socket.on('mark', (payload) => {
+    try {
+      manager.mark(socket, payload);
+    } catch (err) {
+      log.error(`[Socket] mark-Fehler: ${err.message}`);
+    }
+  });
+
+  social.attach(socket);
+
   socket.on('leave', () => {
     try {
       manager.leave(socket, 'leave');
+      social.touch(socket);
     } catch (err) {
       log.error(`[Socket] leave-Fehler: ${err.message}`);
     }
@@ -206,6 +273,11 @@ io.on('connection', (socket) => {
       manager.leave(socket, 'disconnect');
     } catch (err) {
       log.error(`[Socket] disconnect-Fehler: ${err.message}`);
+    }
+    try {
+      social.disconnect(socket);
+    } catch (err) {
+      log.error(`[Socket] Sozial-Fehler beim Trennen: ${err.message}`);
     }
     const c = (connectionsPerIp.get(ip) || 1) - 1;
     if (c <= 0) connectionsPerIp.delete(ip);

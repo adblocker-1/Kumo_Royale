@@ -7,6 +7,7 @@ import './changelog.css';
 import './victory.css';
 import './squad.css';
 import './auth.css';
+import './social.css';
 import { Net } from './net.js';
 import { Input } from './input.js';
 import { Sfx } from './audio.js';
@@ -22,6 +23,8 @@ import './hud.css';
 import { mountKeybindEditor, refreshKeyHints } from './keybinds.js';
 import { setupChangelog } from './changelog.js';
 import { setupAuth, fetchAccount, logout } from './auth.js';
+import { ChatBox } from './chat.js';
+import { SocialUi } from './social.js';
 
 const net = new Net();
 const canvas = $('game');
@@ -36,6 +39,7 @@ let myId = null;
 let myPlace = null;
 let lastPlay = null;
 
+let social = null; // Freunde und Party (unten angelegt; das Menü meldet seine Auswahl schon beim Aufbau)
 const menu = new Menu({
   onPlay: (mode, values) => play(mode, values),
   onInspect: (delta, view) => game.inspectCharacter(delta, view),
@@ -43,6 +47,7 @@ const menu = new Menu({
   onSensitivity: (v) => input.setSensitivity(v),
   getGraphics: () => game.graphics,
   onGraphics: (next) => game.setGraphics(next),
+  onPrefs: () => social?.sendPrefs(),
 });
 setupChangelog(document.querySelector('[data-dialog="changelog"]'), $('changelog'));
 showGpuInfo(game.gpu);
@@ -72,6 +77,76 @@ function escapeHtml(t) {
 const lobby = new LobbyView({
   onStartNow: () => net.startNow(),
   onLeave: () => backToMenu(),
+  onOptions: async (opts) => {
+    const res = await net.request('lobbyOptions', opts);
+    lobby.error(res.ok ? '' : res.error);
+  },
+});
+
+// ---------- Freunde, Party, Chat ----------
+
+social = new SocialUi({
+  net,
+  prefs: () => ({ character: menu.selected, map: menu.map, team: menu.team }),
+  // Einladung in eine private Lobby angenommen: mit deren Code beitreten
+  onJoinRoom: (code, invite) => {
+    if (phase === 'playing' || phase === 'joining' || phase === 'auth') return;
+    if (phase !== 'menu') backToMenu();
+    play('multi', { ...menu.values(), code, map: invite.map, team: invite.team });
+  },
+  onPartyChange: () => updatePartyLock(),
+  toast: (text) => hud.toast(text, 3500),
+  inMatch: () => phase === 'playing',
+});
+document.querySelector('[data-dialog="social"]').addEventListener('click', () => social.refreshFriends());
+
+// In einer Party startet nur die Führung; alle anderen sehen, auf wen sie warten
+function updatePartyLock() {
+  menu.setPartyLock(social.follower ? `${social.leaderName()} leads your party and starts the match for everyone.` : null);
+}
+
+// Chat im Spiel (Enter, schließt nach dem Senden), in der Lobby (immer offen)
+const hudChat = new ChatBox($('hud-chat'), {
+  fades: true,
+  onSend: (text) => net.send('chat', { text }),
+  onClose: () => input.endTyping(),
+});
+const lobbyChat = new ChatBox($('lobby-chat'), { onSend: (text) => net.send('chat', { text }) });
+
+net.on('chat', (m) => {
+  if (!m || typeof m.text !== 'string') return;
+  const msg = { ch: m.ch, name: typeof m.name === 'string' ? m.name : '', text: m.text };
+  if (phase === 'playing' && m.id != null) {
+    msg.color = m.id === myId ? (game.mateColors?.get(myId) || '') : game.mateColors?.get(m.id) || '';
+  }
+  if (m.ch === 'party') {
+    social.partyChat.add(msg);
+    if (phase === 'playing') hudChat.add(msg);
+  } else if (m.ch === 'lobby') {
+    lobbyChat.add(msg);
+  } else if (m.ch === 'sys') {
+    (phase === 'playing' || phase === 'results' ? hudChat : phase === 'lobby' ? lobbyChat : social.partyChat).add(msg);
+  } else {
+    hudChat.add(msg);
+  }
+  if (m.ch !== 'sys' && !(m.id != null && m.id === myId)) sfx.chatMessage();
+});
+
+// Markierung eines Teammitglieds
+net.on('mark', (m) => {
+  if (phase !== 'playing') return;
+  const ping = game.onMark(m);
+  if (ping) hudChat.add({ ch: 'ping', name: ping.name, color: ping.color, text: ping.label });
+});
+
+// Die Party-Führung hat eine Partie gestartet: mitkommen
+net.on('partyJoined', (res) => {
+  if (!res?.ok || phase === 'auth') return;
+  if (phase !== 'menu') backToMenu('', { leave: false });
+  sfx.ensure();
+  sfx.setMenuMusic(false);
+  lastPlay = null;
+  enterLobby(res);
 });
 
 // ---------- Konto / Startbildschirm ----------
@@ -82,6 +157,7 @@ let sessionWaiters = [];
 
 function setAccount(next) {
   account = next;
+  social?.setAccount(account);
   menu.accountName = account ? account.name : null;
   $('account-label').textContent = account ? 'Signed in as' : 'Guest:';
   $('account-name').textContent = account ? account.name : (guestName || 'random name');
@@ -154,7 +230,9 @@ async function play(mode, values) {
   menu.setBusy(true);
   // Während des Beitritts den Hauptthread für die Serverantwort freihalten.
   game.joining = true;
-  const res = await net.join({ mode, character: values.character, code: values.code, map: values.map, team: values.team, view: 'first' });
+  const res = await net.join({
+    mode, character: values.character, code: values.code, map: values.map, team: values.team, view: 'first', private: values.private === true,
+  });
   game.joining = false;
   menu.setBusy(false);
   if (phase !== 'joining') return;
@@ -165,6 +243,12 @@ async function play(mode, values) {
     menu.error(res.error || 'Could not join.');
     return;
   }
+  // Neue private Lobby: „Nochmal spielen“ kommt mit demselben Code wieder zusammen
+  if (res.code) lastPlay = { mode, values: { ...values, code: res.code, private: false } };
+  enterLobby(res);
+}
+
+function enterLobby(res) {
   myId = res.playerId;
   myPlace = null;
   if (res.guest && account) {
@@ -173,12 +257,17 @@ async function play(mode, values) {
     hud.toast(`Your sign-in has expired, you are playing as guest “${res.name}”.`, 4500);
   }
   phase = 'lobby';
+  lobbyChat.clear();
+  lobby.error('');
   lobby.render(res.lobby, myId);
+  social.renderLobbyInvites(!!res.lobby?.private);
   showScreen('lobby');
 }
 
-function backToMenu(message) {
-  if (phase !== 'menu') net.leave();
+// leave: false, wenn der Server einen schon in einen anderen Raum gebracht hat (Party)
+function backToMenu(message, { leave = true } = {}) {
+  hudChat.close();
+  if (phase !== 'menu' && leave) net.leave();
   phase = 'menu';
   document.body.classList.remove('in-match');
   game.stop();
@@ -216,7 +305,9 @@ net.on('disconnect', () => {
 net.on('serverError', (e) => hud.toast(e?.error || 'Server error'));
 
 net.on('lobby', (info) => {
-  if (phase === 'lobby') lobby.render(info, myId);
+  if (phase !== 'lobby') return;
+  lobby.render(info, myId);
+  social.renderLobbyInvites(!!info.private);
 });
 
 net.on('matchStart', (data) => {
@@ -226,6 +317,7 @@ net.on('matchStart', (data) => {
   myId = data.you;
   showScreen(null);
   hud.reset();
+  hudChat.clear();
   hud.show();
   game.start(data);
   const bots = data.players.filter((p) => p.bot).length;
@@ -330,7 +422,18 @@ net.on('roomClosed', (d) => {
 
 // ---------- Eingabe/Overlay ----------
 
-input.on('lockchange', () => updateLockOverlay());
+input.on('lockchange', () => {
+  if (!input.locked) hudChat.close();
+  updateLockOverlay();
+});
+input.on('chat', () => {
+  if (phase !== 'playing' || hudChat.isOpen) return;
+  input.beginTyping();
+  hudChat.open(game.teamSize > 1 ? 'Team' : 'All');
+});
+input.on('ping', () => {
+  if (phase === 'playing') game.requestMark();
+});
 input.on('tab', (down) => {
   if (phase === 'playing') hud.toggleScoreboard(down);
 });
@@ -372,7 +475,8 @@ $('btn-results-menu').addEventListener('click', () => backToMenu());
 const playAgain = () => {
   const again = lastPlay;
   backToMenu();
-  if (again) setTimeout(() => play(again.mode, again.values), 300);
+  // In einer Party startet die Führung für alle
+  if (again && !social.follower) setTimeout(() => play(again.mode, again.values), 300);
 };
 $('btn-again').addEventListener('click', playAgain);
 $('btn-victory-again').addEventListener('click', playAgain);
@@ -439,4 +543,4 @@ Promise.all([
 });
 
 // Für automatisierte Tests im Browser (z. B. Playwright) einsehbar
-window.__kumo = { game, net, input, sfx, get phase() { return phase; } };
+window.__kumo = { game, net, input, sfx, social, hudChat, lobbyChat, get phase() { return phase; } };

@@ -369,6 +369,19 @@ export class BotBrain {
   planFollow() {
     const p = this.p;
     if (this.room.teamSize <= 1) return false;
+    // Ein Mensch im Team hat einen Ort markiert: dorthin laufen (bis man angekommen ist)
+    const ping = this.room.teamPings?.get(p.team);
+    if (ping && ping.until > this.room.time && !ping.reached?.has(p.id)) {
+      const d = Math.hypot(ping.x - p.x, ping.z - p.z);
+      if (d > 5) {
+        const a = (p.id * 2.399) % (Math.PI * 2);
+        this.goal = { x: ping.x + Math.cos(a) * 2.5, z: ping.z + Math.sin(a) * 2.5 };
+        this.goalItem = null;
+        return true;
+      }
+      ping.reached ??= new Set();
+      ping.reached.add(p.id);
+    }
     const leader = this.room.teamLeader(p.team);
     if (!leader || leader === p || (leader.gliding && !leader.jumpChute)) return false;
     const d = Math.hypot(leader.x - p.x, leader.z - p.z);

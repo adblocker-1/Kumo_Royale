@@ -204,6 +204,11 @@ export function drawStatic(ctx, world, mapName) {
     for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, rr = i % 2 ? 4 : 9; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
     c.closePath(); c.fill();
   }, 'Location');
+  y += 32;
+  legendRow(ctx, y, (c) => {
+    c.fillStyle = '#4fd1a5'; c.strokeStyle = '#1d1530'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(0, -9); c.lineTo(9, 0); c.lineTo(0, 9); c.lineTo(-9, 0); c.closePath(); c.fill(); c.stroke();
+  }, 'Marker (ping)');
 }
 
 // Beweglicher Teil über dem festen: Zone, Laufweg, Drache, Team, Fahrzeuge, eigener Pfeil und Seitenspalte

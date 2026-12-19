@@ -25,7 +25,8 @@ export class Input {
     this.lookScale = 1; // im Zielfernrohr langsamer umsehen, passend zur Vergrößerung
     this.enabled = false;
     this.mapOpen = false; // große Karte offen: kein Schießen und Zielen, Klick klappt sie zu
-    this.listeners = { lockchange: [], tab: [], click: [], map: [] };
+    this.typing = false; // Chatzeile offen: keine Spieltasten
+    this.listeners = { lockchange: [], tab: [], click: [], map: [], ping: [], chat: [] };
 
     window.addEventListener('keydown', (e) => this.onKey(e, true));
     window.addEventListener('keyup', (e) => this.onKey(e, false));
@@ -62,6 +63,7 @@ export class Input {
 
   reset() {
     this.keys.clear();
+    this.typing = false;
     this.useLatch = false;
     this.vehicleLatch = false;
     this.seatLatch = false;
@@ -73,6 +75,21 @@ export class Input {
     this.slotRequest = -1;
     this.wheel = 0;
     this.emit('tab', false);
+  }
+
+  // Chatzeile öffnen: gehaltene Tasten loslassen (ihr Loslassen käme sonst nie an), bis endTyping keine Spieltasten
+  beginTyping() {
+    this.keys.clear();
+    this.fireLatch = false;
+    this.jumpLatch = false;
+    this.fragLatch = false;
+    this.smokeLatch = false;
+    this.emit('tab', false);
+    this.typing = true;
+  }
+
+  endTyping() {
+    this.typing = false;
   }
 
   // Feuern gedrückt? (Setzen auf false lässt alle Maustasten los, z. B. beim Ausscheiden)
@@ -131,7 +148,13 @@ export class Input {
 
   // Gemeinsamer Weg für Tasten und Maustasten (Code z. B. „KeyW“ oder „Mouse0“)
   press(code, down, repeat) {
+    if (this.typing) return;
     const action = this.binds.actionFor(code);
+    // Markieren und Chat lösen nur ein Ereignis aus, sie sind keine gehaltenen Tasten für den Server
+    if (action === 'ping' || action === 'chat') {
+      if (down && !repeat && !this.mapOpen) this.emit(action);
+      return;
+    }
     // Offene Karte: Schießen oder Zielen klappt sie zu, der Klick selbst löst keinen Schuss aus
     if (down && this.mapOpen && (action === 'fire' || action === 'aim')) {
       if (!repeat) this.emit('map');

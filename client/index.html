@@ -27,6 +27,11 @@
           <svg viewBox="0 0 24 24"><path d="M5 3H15L19 7V21H5ZM15 3V7H19M8 11H16M8 15H16M8 18H13"/></svg>
           <span>What's new</span>
         </button>
+        <button data-dialog="social" aria-label="Friends and party" class="social-open">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 21C2 15 5 13 9 13S16 15 16 21M16 4.5A3.5 3.5 0 0 1 16 11.5M18 13.5C20.5 14.5 22 16.5 22 21"/></svg>
+          <span>Friends</span>
+          <i id="social-badge" class="social-badge" hidden></i>
+        </button>
         <button data-dialog="scores" aria-label="Leaderboard">
           <svg viewBox="0 0 24 24"><path d="M6 3H18V8C18 18 6 18 6 8ZM6 5H2Q2 12 7 12M18 5H22Q22 12 17 12M12 16V21M7 21H17"/></svg>
           <span>Leaderboard</span>
@@ -72,11 +77,15 @@
               <span id="account-badge" class="account-badge" hidden>Account</span>
               <button id="account-action" type="button" class="account-action">Sign in</button>
             </div>
+            <div id="party-strip" class="party-strip" hidden aria-live="polite"></div>
             <button id="btn-single"><span>Single player<small id="single-hint">Against AI</small></span><i></i></button>
             <button id="btn-multi"><span>Multiplayer<small id="multi-hint">Online with up to 50 players</small></span><i></i></button>
-            <label class="room">Room code
-              <input id="code-input" type="text" maxlength="8" placeholder="Optional" autocomplete="off" />
-            </label>
+            <div class="room-row">
+              <label class="room">Room code
+                <input id="code-input" type="text" maxlength="8" placeholder="Optional" autocomplete="off" />
+              </label>
+              <button id="btn-private" type="button" class="private-btn" title="Create a private lobby with its own code for your friends. You choose when it starts.">+ Private lobby</button>
+            </div>
             <p id="menu-error" role="alert"></p>
           </div>
         </section>
@@ -107,6 +116,7 @@
                 <li><b>Duo/Squad:</b> next to a downed teammate press <kbd data-key="use">E</kbd> and stay still for 5 s = revive (moving or shooting cancels) · while down you can only crawl</li>
                 <li><kbd data-key="vehicle">F</kbd> enter and exit a Jeep, sports car or motorbike · driving: <kbd data-key="fwd">W</kbd> throttle, <kbd data-key="back">S</kbd> brake/reverse, <kbd data-key="left">A</kbd><kbd data-key="right">D</kbd> steer, <kbd data-key="jump">Space</kbd> handbrake (Tokyo: Jeeps, sports cars and motorbikes, Mountain Valley: motorbikes)</li>
                 <li><kbd data-key="scores">Tab</kbd> player list · <kbd data-key="map">M</kbd> big map · <kbd>Esc</kbd> release mouse</li>
+                <li><kbd data-key="ping">Middle click</kbd> mark what you aim at: enemy, loot, vehicle or a place (Duo/Squad: your team sees it) · <kbd data-key="chat">Enter</kbd> chat (team in Duo/Squad)</li>
                 <li>Ammo, medkits and shields are picked up automatically when you walk over them.</li>
               </ul>
             </details>
@@ -149,6 +159,48 @@
               <p id="keybind-note" class="notice" role="status" aria-live="polite"></p>
               <button id="keybind-reset" type="button" class="small-btn">Restore defaults</button>
         </section>
+      </dialog>
+      <dialog id="social" class="social" aria-labelledby="social-title">
+        <form method="dialog"><button aria-label="Close">×</button></form>
+        <h2 id="social-title">Friends &amp; party</h2>
+        <div class="social-cols">
+          <section class="social-party" aria-labelledby="party-title">
+            <h3 id="party-title" class="set-sub">Party</h3>
+            <div id="party-none">
+              <p class="muted">Everyone in a party joins the same match. In Duo and Squad you play in the same team.</p>
+              <button id="party-create" type="button" class="small-btn">Create party</button>
+              <form id="party-join-form" class="social-row">
+                <input id="party-code-input" type="text" maxlength="6" placeholder="Party code" autocomplete="off" spellcheck="false" aria-label="Party code" />
+                <button type="submit" class="small-btn">Join</button>
+              </form>
+            </div>
+            <div id="party-box" hidden>
+              <p class="party-code">Party code <b id="party-code"></b> <button id="party-copy" type="button" class="small-btn">Copy</button></p>
+              <ul id="party-members" class="party-members"></ul>
+              <p id="party-note" class="muted small"></p>
+              <div id="party-chat" class="chat social-chat">
+                <ul class="chat-log" aria-live="polite"></ul>
+                <form class="chat-form"><input type="text" placeholder="Message to your party" aria-label="Party chat" autocomplete="off" /></form>
+              </div>
+              <button id="party-leave" type="button" class="small-btn">Leave party</button>
+            </div>
+            <p id="party-error" class="social-error" role="alert"></p>
+          </section>
+          <section class="social-friends" aria-labelledby="friends-title">
+            <h3 id="friends-title" class="set-sub">Friends</h3>
+            <p id="friends-guest" class="muted">Sign in with an account to add friends. As a guest you can still join a party with its code.</p>
+            <div id="friends-box" hidden>
+              <form id="friend-add-form" class="social-row">
+                <input id="friend-name" type="text" maxlength="16" placeholder="Username" autocomplete="off" spellcheck="false" aria-label="Username of your friend" />
+                <button type="submit" class="small-btn">Add friend</button>
+              </form>
+              <p id="friends-msg" class="social-msg" role="status"></p>
+              <ul id="friends-incoming" class="friend-list incoming" aria-label="Friend requests"></ul>
+              <ul id="friends-list" class="friend-list" aria-label="Friends"></ul>
+              <ul id="friends-outgoing" class="friend-list outgoing" aria-label="Sent requests"></ul>
+            </div>
+          </section>
+        </div>
       </dialog>
       <dialog id="changelog" aria-labelledby="changelog-title">
         <form method="dialog"><button aria-label="Close">×</button></form>
@@ -206,9 +258,25 @@
       <div class="panel lobby-panel">
         <h2 id="lobby-title">Lobby</h2>
         <p id="lobby-status" class="lobby-status"></p>
+        <div id="lobby-private" class="lobby-private" hidden>
+          <p class="lobby-code">Code <b id="lobby-code"></b> <button id="lobby-copy" type="button" class="small-btn">Copy</button></p>
+          <div id="lobby-options" class="lobby-options">
+            <label>Map <select id="lobby-map"></select></label>
+            <label>Mode <select id="lobby-team"></select></label>
+          </div>
+          <p id="lobby-error" class="social-error" role="alert"></p>
+          <div id="lobby-invite" class="lobby-invite" hidden>
+            <span class="muted small">Invite friends:</span>
+            <ul id="lobby-friends" class="lobby-friends"></ul>
+          </div>
+        </div>
         <ul id="lobby-players" class="lobby-players"></ul>
         <p id="lobby-notice" class="notice"></p>
         <p id="lobby-share" class="muted small"></p>
+        <div id="lobby-chat" class="chat lobby-chat">
+          <ul class="chat-log" aria-live="polite"></ul>
+          <form class="chat-form"><input type="text" placeholder="Say something to the lobby" aria-label="Lobby chat" autocomplete="off" /></form>
+        </div>
         <div class="row">
           <button id="btn-start-now" class="big-btn primary hidden">Start now <small>fill free slots with AI</small></button>
           <button id="btn-lobby-leave" class="big-btn">Leave</button>
@@ -247,6 +315,8 @@
         <span id="alt-speed">↓ 0 km/h</span>
       </div>
       <div id="glide-tip" class="pill"><kbd>WASD</kbd> glide · <kbd>Shift</kbd> descend faster</div>
+      <!-- Markierungen (Pings) im Bild, darunter alle anderen HUD-Teile -->
+      <div id="pings" aria-hidden="true"></div>
       <div id="crosshair"><i></i><i></i><i></i><i></i></div>
       <div id="hitmarker"></div>
       <div id="center-msg"></div>
@@ -268,6 +338,11 @@
       </div>
       <!-- Unten links: Team (Duo/Squad) und darunter die eigene Figur mit Schild und Lebenspunkten -->
       <div class="hud-bl">
+        <!-- Chat (Enter): Team in Duo/Squad, sonst alle -->
+        <div id="hud-chat" class="chat hud-chat">
+          <ul class="chat-log" aria-live="polite"></ul>
+          <form class="chat-form" hidden><span class="chat-ch"></span><input type="text" aria-label="Chat message" autocomplete="off" /></form>
+        </div>
         <ul id="team-panel" class="team-panel hidden" aria-label="Your team"></ul>
         <div class="me-card">
           <div class="me-head"><i id="me-dot" aria-hidden="true"></i><b id="me-name"></b><span id="armor-text"></span></div>
@@ -291,12 +366,15 @@
       </div>
     </section>
 
+    <!-- Einladungen von Freunden (Party, private Lobby) -->
+    <div id="invites" class="invites" aria-live="polite"></div>
+
     <!-- Hinweis zum Aktivieren der Steuerung (Pointer Lock) -->
     <section id="lock-overlay" class="screen overlay hidden">
       <div class="panel lock-panel">
         <h2>Click here to activate the controls</h2>
         <p>The match keeps running. Move the mouse to turn the camera. Press <kbd>Esc</kbd> to release it again.</p>
-        <p class="small muted"><span data-key="move">WASD</span> move · <span data-key="sprint">Shift</span> sprint · <span data-key="jump">Space</span> jump (2× double jump, hold at a wall = climb) · <span data-key="crouch">C</span> crouch/slide · <span data-key="fire">Left click</span> attack · <span data-key="use">E</span> pick up · <span data-key="vehicle">F</span> enter vehicle · <span data-key="slot1">1</span>/<span data-key="slot2">2</span>/<span data-key="slot3">3</span> weapons · <span data-key="frag">G</span>/<span data-key="smoke">H</span> hold and release a grenade · change keys in the menu under Settings</p>
+        <p class="small muted"><span data-key="move">WASD</span> move · <span data-key="sprint">Shift</span> sprint · <span data-key="jump">Space</span> jump (2× double jump, hold at a wall = climb) · <span data-key="crouch">C</span> crouch/slide · <span data-key="fire">Left click</span> attack · <span data-key="use">E</span> pick up · <span data-key="vehicle">F</span> enter vehicle · <span data-key="slot1">1</span>/<span data-key="slot2">2</span>/<span data-key="slot3">3</span> weapons · <span data-key="frag">G</span>/<span data-key="smoke">H</span> hold and release a grenade · <span data-key="ping">Middle click</span> mark · <span data-key="chat">Enter</span> chat · change keys in the menu under Settings</p>
         <div class="row">
           <button id="btn-leave-match" class="small-btn">Leave match</button>
         </div>

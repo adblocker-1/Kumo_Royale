@@ -263,6 +263,24 @@ export function drawMapLayers(ctx, W, H, { me, yaw, zone, markers = [], dragon =
     ctx.restore();
   }
   for (const m of markers) {
+    if (m.pin) {
+      // Markierung (Ping): Raute mit dunklem Rand
+      const x = tx(m.x);
+      const y = tx(m.z);
+      const r = (m.r || 4.5) * 1.25 * k;
+      ctx.fillStyle = m.color;
+      ctx.strokeStyle = '#1d1530';
+      ctx.lineWidth = 1.5 * k;
+      ctx.beginPath();
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x + r, y);
+      ctx.lineTo(x, y + r);
+      ctx.lineTo(x - r, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      continue;
+    }
     ctx.fillStyle = m.color;
     ctx.beginPath();
     ctx.arc(tx(m.x), tx(m.z), (m.r || 3) * k, 0, Math.PI * 2);
