@@ -5,6 +5,11 @@ import { MAX_HP, MAX_ARMOR, TEAM_SIZES, DOWN_HP } from '../../shared/constants.j
 import { MAPS, getMap } from '../../shared/maps.js';
 import { sanitizeTeamSize, teamModeName, teamPlayerCount } from '../../shared/teams.js';
 import { mountSettingsTabs, mountGraphicsPanel } from './settingsUi.js';
+import { HEAL_KINDS, HEALS, TIER_COLORS, vestShield } from '../../shared/gear.js';
+
+// Kleine Symbole für Weste und Helm (Stempel neben dem Namen)
+const VEST_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1h2l1 1.5L7 1h2l2 2v8H1V3z"/></svg>';
+const HELMET_SVG = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 8a5 5 0 0 1 10 0v1H1z"/><rect x="0" y="9" width="12" height="1.6"/></svg>';
 
 const $ = (id) => document.getElementById(id);
 
@@ -70,6 +75,9 @@ export class Hud {
     $('team-panel').innerHTML = '';
     $('team-panel').classList.add('hidden');
     $('revive-panel').classList.add('hidden');
+    $('heals').innerHTML = '';
+    $('gear').innerHTML = '';
+    $('heal-bar').classList.add('hidden');
     this.root.classList.remove('downed');
   }
 
@@ -131,6 +139,40 @@ export class Hud {
     $('armor-text').textContent = armor > 0 ? `Shield ${armor}` : 'no shield';
     $('armor-text').classList.toggle('none', armor <= 0);
     $('hp-fill').parentElement.classList.toggle('low', hp <= 30);
+  }
+
+  // Weste und Helm neben dem Namen; die Schildplatten über der Westengrenze sind gesperrt (schraffiert)
+  setGear(vest, helmet) {
+    const key = `${vest}|${helmet}`;
+    if (this.cache.gear === key) return;
+    this.cache.gear = key;
+    const badge = (svg, t, name) => (t ? `<span class="gb" style="--tc:${TIER_COLORS[t]}" title="${name} level ${t}">${svg}${t}</span>` : '');
+    $('gear').innerHTML = badge(VEST_SVG, vest, 'Vest') + badge(HELMET_SVG, helmet, 'Helmet');
+    $('armor-cap').style.setProperty('--locked', `${(1 - vestShield(vest) / MAX_ARMOR) * 100}%`);
+    $('armor-cap').style.display = vest >= 3 ? 'none' : '';
+  }
+
+  // Heil-Items: Anzahl und Taste je Art; active = Index des gerade benutzten Items (oder -1)
+  setHeals(heals, keys, active = -1, healKey = 'Q') {
+    const key = `${heals.join(',')}|${keys.join(',')}|${active}|${healKey}`;
+    if (this.cache.heals === key) return;
+    this.cache.heals = key;
+    const chips = HEAL_KINDS.map((k, i) => `<div class="heal ${k}${heals[i] ? '' : ' empty'}${active === i ? ' on' : ''}" title="${HEALS[k].name}"><span class="hicon"></span><span class="n">${heals[i]}</span><span class="key">${escapeHtml(keys[i])}</span></div>`).join('');
+    const any = heals.some((n) => n > 0);
+    $('heals').innerHTML = chips + (any ? `<span class="qhint"><kbd>${escapeHtml(healKey)}</kbd> heal</span>` : '');
+  }
+
+  // Heilen: { name, left (s), progress 0–1, shield } oder null
+  setHealing(info) {
+    const key = info ? `${info.name}|${Math.ceil(info.left * 10)}|${Math.round(info.progress * 60)}` : '';
+    if (this.cache.healing === key) return;
+    this.cache.healing = key;
+    const el = $('heal-bar');
+    el.classList.toggle('hidden', !info);
+    if (!info) return;
+    el.classList.toggle('shield', !!info.shield);
+    $('heal-text').textContent = `${info.name} · ${info.left.toFixed(1)} s`;
+    $('heal-fill').style.width = `${Math.round(info.progress * 100)}%`;
   }
 
   // Waffen unten rechts: alle Plätze untereinander (Taste, Waffenbild, Name, Munition), die aktive Waffe größer

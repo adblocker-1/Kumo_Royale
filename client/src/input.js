@@ -21,6 +21,7 @@ export class Input {
     this.fragLatch = false; // kurzer Druck auf die Granatentaste wirft trotzdem
     this.smokeLatch = false;
     this.slotRequest = -1;
+    this.healRequest = -1; // Heil-Item (Taste Q, 5, 6, 7), siehe takeHealRequest
     this.wheel = 0;
     this.lookScale = 1; // im Zielfernrohr langsamer umsehen, passend zur Vergrößerung
     this.enabled = false;
@@ -71,6 +72,7 @@ export class Input {
     this.fragLatch = false;
     this.smokeLatch = false;
     this.slotRequest = -1;
+    this.healRequest = -1;
     this.wheel = 0;
     this.emit('tab', false);
   }
@@ -148,6 +150,11 @@ export class Input {
       // Granate: auch ein ganz kurzer Tastendruck kommt als „halten, dann loslassen“ beim Server an
       if (action === 'frag' && !repeat) this.fragLatch = true;
       if (action === 'smoke' && !repeat) this.smokeLatch = true;
+      // Heil-Items: -2 = automatisch wählen (Q), sonst Index (Verband, Medikit, Schildtrank)
+      if (!repeat && action === 'heal') this.healRequest = -2;
+      if (!repeat && action === 'bandage') this.healRequest = 0;
+      if (!repeat && action === 'medkit') this.healRequest = 1;
+      if (!repeat && action === 'potion') this.healRequest = 2;
       if (action === 'slot1') this.slotRequest = 0;
       if (action === 'slot2') this.slotRequest = 1;
       if (action === 'slot3') this.slotRequest = 2;
@@ -208,6 +215,13 @@ export class Input {
     this.fragLatch = false;
     this.smokeLatch = false;
     return bits;
+  }
+
+  // Gewünschtes Heil-Item seit dem letzten Abruf (-1 = keins, -2 = automatisch)
+  takeHealRequest() {
+    const r = this.healRequest;
+    this.healRequest = -1;
+    return r;
   }
 
   takeSlotRequest(currentSlot, slots) {

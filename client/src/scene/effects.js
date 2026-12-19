@@ -5,6 +5,7 @@ import { mesh, toon, canvasTexture } from './toon.js';
 import { HEX_GLSL } from './worldMesh.js';
 import { createWeaponMesh, weaponModelEpoch } from './weapons.js';
 import { createGrenadeMesh } from './grenades.js';
+import { buildGearLoot } from './gear.js';
 import { RARITY_COLORS, weaponStats } from '../../../shared/weapons.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -377,19 +378,6 @@ function buildLootContent(item, holder) {
     const band = mesh(new THREE.BoxGeometry(0.47, 0.08, 0.34), '#5b3d16', { outline: false });
     holder.add(band);
     color = '#ffd166';
-  } else if (item.t === 'medkit') {
-    holder.add(mesh(new THREE.BoxGeometry(0.5, 0.34, 0.34), '#ffffff'));
-    holder.add(mesh(new THREE.BoxGeometry(0.3, 0.09, 0.36), '#ff4d6d', { outline: false }));
-    holder.add(mesh(new THREE.BoxGeometry(0.09, 0.3, 0.36), '#ff4d6d', { outline: false }));
-    color = '#ff8fa3';
-  } else if (item.t === 'armor') {
-    const s = mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.1, 6), '#5ab8ff');
-    s.rotation.x = Math.PI / 2;
-    holder.add(s);
-    const c = mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 6), '#c9ecff', { outline: false });
-    c.rotation.x = Math.PI / 2;
-    holder.add(c);
-    color = '#5ab8ff';
   } else if (item.t === 'frag' || item.t === 'smoke') {
     // Zwei Granaten nebeneinander
     for (const dx of [-0.12, 0.12]) {
@@ -399,6 +387,9 @@ function buildLootContent(item, holder) {
       holder.add(g);
     }
     color = item.t === 'frag' ? '#ff7a4d' : '#d5dde6';
+  } else {
+    // Westen, Helme und Heil-Items (1.42.0)
+    color = buildGearLoot(item, holder) || color;
   }
   return color;
 }

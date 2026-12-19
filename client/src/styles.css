@@ -264,6 +264,11 @@ kbd {
 #reload-bar .track { width: 92px; height: 5px; border-radius: 3px; background: #0007; overflow: hidden; }
 #reload-bar #reload-fill { height: 100%; width: 0; background: linear-gradient(90deg, #ffd36b, #fff2b0); }
 #reload-bar.hidden { display: none; }
+#heal-bar { position: absolute; left: 50%; top: calc(50% + 34px); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 3px; pointer-events: none; color: #fff; font-size: 0.72rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; text-shadow: 0 1px 2px #000a; }
+#heal-bar .track { width: 120px; height: 6px; border-radius: 3px; background: #0007; overflow: hidden; }
+#heal-bar #heal-fill { height: 100%; width: 0; background: linear-gradient(90deg, #4cae86, #b9ffd8); }
+#heal-bar.shield #heal-fill { background: linear-gradient(90deg, #2f8cff, #bfe6ff); }
+#heal-bar.hidden { display: none; }
 /* Seltenheit: Farbstreifen oben und Stufenname */
 #prompt { border-left: 8px solid var(--rc, var(--ink)); }
 /* Granaten: zwei kleine Felder neben den Waffen (Taste, Symbol, Anzahl) */

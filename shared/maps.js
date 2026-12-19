@@ -26,6 +26,8 @@ export const MAPS = {
     dragon: { offset: 160 },
     // Fahrzeuge: im Tal nur Motorräder (neben Dörfern, Brunnen und Schreinen)
     vehicles: { moto: 14 },
+    // Zerstörbare Holzdeckung (1.42.0): Reihen aus Lattenzäunen, Bretterwände
+    breakables: { fences: 55, planks: 40 },
     valley: {
       villageRings: [0.2, 0.42, 0.64, 0.86],
       villageCounts: [4, 7, 10, 13],
@@ -64,6 +66,7 @@ export const MAPS = {
     dragon: { offset: 60 },
     vehicles: null, // keine Fahrzeuge auf der kleinen Karte
     fast: { startWeapon: 'pistol', richLoot: true, lootChance: 1.25 },
+    breakables: { fences: 16, planks: 14 },
     valley: {
       villageRings: [0.42, 0.82],
       villageCounts: [3, 6],
@@ -110,6 +113,8 @@ export const MAPS = {
     dragon: { offset: 180 },
     // Fahrzeuge: Autos und Motorräder auf den Straßen
     vehicles: { car: 11, sport: 5, moto: 14 },
+    // Zerstörbare Holzdeckung (1.42.0): Bauzäune auf den Straßen, Holzzäune im Schreinpark
+    breakables: { barriers: 70, fences: 10 },
     // Shinkansen rast ein paar Mal pro Runde über die Hochbahn (shared/shinkansen.js)
     shinkansen: true,
   },

@@ -969,6 +969,102 @@ export class Sfx {
     this.layerNoise(out, t + 0.15, { dur: 0.7, f: 3200, q: 2, gain: 0.07, attack: 0.05 });
   }
 
+  // ---------- Ausrüstung (1.42.0) ----------
+
+  // Holz splittert (Treffer auf Zaun oder Bretterwand): trockenes Knacken
+  woodHit(spot = 1) {
+    const v = this.voice(spot, 0.2, 0.06);
+    if (!v) return;
+    const { out, t } = v;
+    const p = vary(1, 0.12);
+    this.layerNoise(out, t, { dur: 0.05, f: 1400 * p, q: 2.2, gain: 0.32 });
+    this.layerTone(out, t, { f: 260 * p, f2: 180, dur: 0.06, gain: 0.1, type: 'triangle' });
+  }
+
+  // Holzteil bricht: Krachen, dann klappernde Bretter
+  woodBreak(spot = 1) {
+    const v = this.voice(spot, 1.1, 0.12);
+    if (!v) return;
+    const { out, t } = v;
+    const p = vary(1, 0.08);
+    this.layerNoise(out, t, { dur: 0.16, type: 'lowpass', f: 900 * p, q: 0.8, gain: 0.55, brown: true });
+    this.layerNoise(out, t, { dur: 0.09, f: 2100 * p, q: 1.6, gain: 0.4 });
+    this.layerTone(out, t, { f: 150 * p, f2: 70, dur: 0.2, gain: 0.22 });
+    for (let i = 0; i < 4; i++) {
+      const d = 0.18 + i * 0.11 + Math.random() * 0.05;
+      this.layerNoise(out, t + d, { dur: 0.04, f: vary(1100, 0.3), q: 3, gain: 0.16 / (1 + i * 0.5) });
+    }
+  }
+
+  // Heil-Item: n = 0 Verband (Stoff reißt), 1 Medikit (Klicken + Zischen), 2 Schildtrank (Glas, Schlucken)
+  healStart(n, spot = 1) {
+    const v = this.voice(spot, 0.7, 0.06);
+    if (!v) return;
+    const { out, t } = v;
+    if (n === 0) {
+      this.layerNoise(out, t, { dur: 0.32, f: 3200, f2: 1800, q: 0.8, gain: 0.18, attack: 0.03 });
+      this.layerNoise(out, t + 0.36, { dur: 0.22, f: 2600, f2: 1500, q: 0.8, gain: 0.14, attack: 0.03 });
+    } else if (n === 1) {
+      this.layerNoise(out, t, { dur: 0.03, f: 4200, q: 5, gain: 0.2 });
+      this.layerNoise(out, t + 0.08, { dur: 0.03, f: 3600, q: 5, gain: 0.18 });
+      this.layerNoise(out, t + 0.22, { dur: 0.4, type: 'highpass', f: 3000, gain: 0.08, attack: 0.05 });
+    } else {
+      this.layerTone(out, t, { f: 2400, f2: 2300, dur: 0.12, gain: 0.05, type: 'triangle' });
+      this.layerNoise(out, t + 0.05, { dur: 0.05, f: 900, q: 3, gain: 0.18 });
+      this.layerTone(out, t + 0.2, { f: 340, f2: 520, dur: 0.18, gain: 0.08 });
+    }
+  }
+
+  // Heilung fertig: aufsteigender heller Klang (Schild: bläulicher Glanz)
+  healDone(n, spot = 1) {
+    const v = this.voice(spot, 0.8, 0.2);
+    if (!v) return;
+    const { out, t } = v;
+    const base = n === 2 ? 660 : 523;
+    [0, 4, 7, 12].forEach((st, i) => this.layerTone(out, t + i * 0.06, { f: base * 2 ** (st / 12), dur: 0.3, gain: 0.08, type: 'triangle' }));
+    if (n === 2) this.layerNoise(out, t, { dur: 0.4, f: 5200, q: 1.2, gain: 0.05, attack: 0.05 });
+  }
+
+  // Weste oder Helm angelegt: Stoff und Klettverschluss, Metall beim Helm
+  gearOn(helmet = false) {
+    const v = this.voice(1, 0.5, 0.08);
+    if (!v) return;
+    const { out, t } = v;
+    this.layerNoise(out, t, { dur: 0.16, f: 1800, f2: 900, q: 0.7, gain: 0.22, attack: 0.02 });
+    this.layerNoise(out, t + 0.18, { dur: 0.12, f: 3200, q: 1.2, gain: 0.18 });
+    if (helmet) this.layerTone(out, t + 0.05, { f: 1250, f2: 1180, dur: 0.18, gain: 0.07, type: 'triangle' });
+  }
+
+  // Versorgungskiste angekündigt: zwei Funkpieptöne
+  airdropAlert() {
+    const v = this.voice(1, 0.9, 0.15);
+    if (!v) return;
+    const { out, t } = v;
+    this.layerTone(out, t, { f: 880, dur: 0.14, gain: 0.1, type: 'square', lp: 2400 });
+    this.layerTone(out, t + 0.2, { f: 1175, dur: 0.22, gain: 0.1, type: 'square', lp: 2400 });
+  }
+
+  // Versorgungskiste landet: dumpfer Aufprall
+  airdropLand(spot = 1) {
+    const v = this.voice(spot, 0.9, 0.2);
+    if (!v) return;
+    const { out, t } = v;
+    this.layerTone(out, t, { f: 110, f2: 45, dur: 0.35, gain: 0.55 });
+    this.layerNoise(out, t, { dur: 0.3, type: 'lowpass', f: 500, q: 0.7, gain: 0.5, brown: true });
+    this.layerNoise(out, t + 0.02, { dur: 0.08, f: 1300, q: 1.5, gain: 0.2 });
+  }
+
+  // Versorgungskiste geöffnet: Riegel, Deckel knarrt auf
+  airdropOpen(spot = 1) {
+    const v = this.voice(spot, 0.9, 0.15);
+    if (!v) return;
+    const { out, t } = v;
+    this.layerNoise(out, t, { dur: 0.04, f: 2600, q: 4, gain: 0.3 });
+    this.layerNoise(out, t + 0.1, { dur: 0.04, f: 2300, q: 4, gain: 0.26 });
+    this.layerTone(out, t + 0.18, { f: 210, f2: 330, dur: 0.45, gain: 0.07, type: 'sawtooth', lp: 900 });
+    [0, 4, 7].forEach((st, i) => this.layerTone(out, t + 0.45 + i * 0.07, { f: 784 * 2 ** (st / 12), dur: 0.35, gain: 0.07, type: 'triangle' }));
+  }
+
   // Granate werfen: Stift ziehen (heller Ring), Bügel springt ab, Luftzug des Wurfs
   grenadeThrow(spot = 1) {
     const v = this.voice(spot, 0.6, 0.08);

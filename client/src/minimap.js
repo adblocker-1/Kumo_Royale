@@ -263,6 +263,21 @@ export function drawMapLayers(ctx, W, H, { me, yaw, zone, markers = [], dragon =
     ctx.restore();
   }
   for (const m of markers) {
+    if (m.kind === 'drop') {
+      // Versorgungskiste: rote Kiste mit weißem Rand, im Fall mit kleinem Schirm darüber
+      const x = tx(m.x), y = tx(m.z), s = 4.5 * k;
+      ctx.fillStyle = '#ff4d4d';
+      ctx.strokeStyle = '#fff4e0';
+      ctx.lineWidth = 1.6 * k;
+      ctx.fillRect(x - s, y - s, s * 2, s * 2);
+      ctx.strokeRect(x - s, y - s, s * 2, s * 2);
+      if (m.falling) {
+        ctx.beginPath();
+        ctx.arc(x, y - s * 1.6, s * 1.4, Math.PI, 0);
+        ctx.fill();
+      }
+      continue;
+    }
     ctx.fillStyle = m.color;
     ctx.beginPath();
     ctx.arc(tx(m.x), tx(m.z), (m.r || 3) * k, 0, Math.PI * 2);

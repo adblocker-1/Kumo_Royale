@@ -35,7 +35,7 @@ function paperGeometry() {
 
 // Arm, dessen Hand am Punkt grip den Bogenrand greift. side 1 = rechts, −1 = links. Der Unterarm kommt von
 // unten außen, die Handfläche zeigt zum Papier, die Finger greifen um den Rand.
-function holdingArm(def, side, grip, dir) {
+export function holdingArm(def, side, grip, dir) {
   const elbow = new THREE.Group();
   elbow.add(forearm(def, side));
   const hand = makeHand(def, elbow, side);

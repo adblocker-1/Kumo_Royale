@@ -6,6 +6,18 @@
 
 export const CHANGELOG = [
   {
+    version: '1.42.0',
+    date: '2026-12-19',
+    title: 'Armor, healing and supply drops',
+    changes: [
+      { type: 'neu', text: 'Vests and helmets in three levels. Your vest decides how much shield you can carry: 50, 75 or 100. A new vest from the ground comes with full shield. Better vests are picked up automatically, and a vest of the same level with more shield is swapped. Helmets reduce headshot damage by 20, 30 or 40 %. Both show up next to your name.' },
+      { type: 'neu', text: 'Healing items go into your backpack and take a moment to use: Bandage (+20 HP, 2.5 s), Medkit (full HP, 6 s) and Shield Potion (+50 shield, 3.5 s). Press Q to use the best one, or 5, 6 and 7 for a specific item. You can walk while healing. Sprinting, shooting, aiming, reloading or a grenade cancels it, and pressing the key again stops it.' },
+      { type: 'neu', text: 'Supply drops: a few times per match a red crate floats down on a parachute into the next zone. Red smoke and a light beam mark the spot, and it shows on the map. Press E to open it: inside are a legendary weapon, sometimes the Phoenix Launcher as well, a level 3 vest and helmet, a medkit and shield potions.' },
+      { type: 'neu', text: 'Destructible cover: wooden fences and plank walls on Mountain Valley and Cherry Grove, wooden construction barriers on the streets of Tokyo and fences in the shrine park. Bullets, the blade, grenades, rockets and vehicles break them into flying boards.' },
+      { type: 'besser', text: 'Players drop their vest, helmet and healing items when they are eliminated. Bots use all of it: they heal when it is quiet, pick up better gear and race to supply drops.' },
+    ],
+  },
+  {
     version: '1.40.1',
     date: '2026-12-18',
     title: 'No white border around players',

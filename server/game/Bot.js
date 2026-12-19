@@ -11,6 +11,15 @@ import { SHINKANSEN, inShinkansenLane } from '../../shared/shinkansen.js';
 // Wert einer Waffe für Bots: Grundstärke plus Seltenheit
 const worth = (w, r) => BASE_WEAPONS[w].tier + (r || 0) * 0.8;
 import { aimPivot, hasLineOfSight, pointInsideCollider, groundHeight, climbWall } from '../../shared/world.js';
+import { vestBetter, vestShield, pickHeal, AIRDROP } from '../../shared/gear.js';
+
+// Heilen: nach so vielen Sekunden ohne Gegner in Sicht, wenn LP oder Schild unter diesen Anteilen liegen
+const HEAL_CALM = 1.6;
+const HEAL_HP = 0.85;
+const HEAL_SHIELD = 0.7;
+// Versorgungskisten: so weit läuft eine KI hin (nur ein Teil der KI interessiert sich dafür)
+const AIRDROP_SEARCH = 170;
+const AIRDROP_INTEREST = 0.55;
 
 const SIGHT_RANGE = 55;
 // Bevorzugte Kampfentfernung je Waffe (passend zu Schadensabfall/Streuung in shared/weapons.js)
@@ -76,6 +85,9 @@ export class BotBrain {
     this.useToggle = false;
     this.wantSlot = -1;
     this.wantMove = false;
+    this.calm = 0; // Sekunden ohne Gegner in Sicht (zum Heilen)
+    this.goalDrop = null; // Versorgungskiste, zu der die KI läuft
+    this.dropInterest = new Map(); // Kisten-ID -> will hin (einmal gewürfelt)
   }
 
   onDamaged(attacker) {
@@ -506,6 +518,12 @@ export class BotBrain {
       intent.z = gz / gd;
       intent.sprint = gd > 8;
     }
+    // Neben der Versorgungskiste: öffnen (E als Flanke)
+    const drop = this.goalDrop;
+    if (drop && drop.state === 1 && Math.hypot(drop.x - p.x, drop.z - p.z) < AIRDROP.openRange + AIRDROP.half - 0.4) {
+      this.useToggle = !this.useToggle;
+      if (this.useToggle) intent.keys |= KEY.USE;
+    }
     // Nahe einer Waffe zum Tauschen: E (USE) als Flanke drücken
     if (this.goalItem && this.goalItem.t === 'weapon' && gd < PICKUP_RANGE * 0.9) {
       this.useToggle = !this.useToggle;
@@ -696,7 +714,10 @@ export class BotBrain {
     const w = this.wantSlot;
     this.wantSlot = -1;
     yaw = ((yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    return { k: keys, y: yaw, p: pitch, w };
+    // Heilen: nicht sprinten und nicht nachladen (das bräche ab); ein Gegner in Sicht bricht über das Feuer ab
+    const h = this.wantHeal(dt);
+    if (h || p.heal) keys &= ~(KEY.SPRINT | KEY.RELOAD);
+    return { k: keys, y: yaw, p: pitch, w, h };
   }
 
   // Lagebeurteilung (ca. 4× pro Sekunde): Ziel wählen, Waffe wählen, sonst ein Ziel ohne Kampf
@@ -719,7 +740,12 @@ export class BotBrain {
       this.goalItem = null;
       this.goal = null;
     }
+    if (this.goalDrop && this.goalDrop.state !== 1) {
+      this.goalDrop = null;
+      this.goal = null;
+    }
     if (this.goal) return;
+    if (this.planAirdrop()) return;
     if (this.planLoot()) return;
     this.planExplore();
   }
@@ -808,8 +834,10 @@ export class BotBrain {
     let item = null;
     if (guns.length === 0) item = this.nearestLoot((it) => it.t === 'weapon', 80);
     if (!item && guns.length && totalAmmo < 15) item = this.nearestLoot((it) => it.t === 'ammo' || it.t === 'weapon', 60);
-    if (!item && p.hp < p.maxHp * 0.7) item = this.nearestLoot((it) => it.t === 'medkit', 55);
-    if (!item && p.armor < 40) item = this.nearestLoot((it) => it.t === 'armor', 45);
+    if (!item && p.heals[0] + p.heals[1] < 3) item = this.nearestLoot((it) => (it.t === 'bandage' && p.heals[0] < 8) || (it.t === 'medkit' && p.heals[1] < 3), p.hp < p.maxHp * 0.7 ? 55 : 35);
+    if (!item && p.vest < 3) item = this.nearestLoot((it) => it.t === 'vest' && vestBetter(p.vest, p.armor, it.r, it.a), 45);
+    if (!item && p.helmet < 3) item = this.nearestLoot((it) => it.t === 'helmet' && it.r > p.helmet, 40);
+    if (!item && p.vest > 0 && p.heals[2] < 2) item = this.nearestLoot((it) => it.t === 'potion', 30);
     if (!item && p.gren[0] < 2) item = this.nearestLoot((it) => it.t === 'frag', 35);
     if (!item && p.gren[1] < 1) item = this.nearestLoot((it) => it.t === 'smoke', 20);
     const gunSlots = p.slots.length - 1;
@@ -822,6 +850,45 @@ export class BotBrain {
     this.goal = { x: item.x, z: item.z };
     this.goalItem = item;
     return true;
+  }
+
+  // Gelandete Versorgungskiste in der Nähe (und in der Zone): hinlaufen und öffnen
+  planAirdrop() {
+    const p = this.p;
+    const zone = this.room.zone;
+    let best = null;
+    let bestD = AIRDROP_SEARCH;
+    for (const d of this.room.airdrops || []) {
+      if (d.state !== 1) continue;
+      if (zone && zone.isOutside(d.x, d.z)) continue;
+      const dist = Math.hypot(d.x - p.x, d.z - p.z);
+      if (dist >= bestD) continue;
+      let want = this.dropInterest.get(d.id);
+      if (want === undefined) this.dropInterest.set(d.id, (want = this.rand() < AIRDROP_INTEREST));
+      if (!want) continue;
+      bestD = dist;
+      best = d;
+    }
+    if (!best) return false;
+    // Ziel: Punkt neben der Kiste auf der eigenen Seite (die Kiste selbst ist ein Hindernis)
+    const k = (AIRDROP.half + 1.2) / Math.max(bestD, 0.01);
+    this.goal = { x: best.x + (p.x - best.x) * k, z: best.z + (p.z - best.z) * k };
+    this.goalItem = null;
+    this.goalDrop = best;
+    return true;
+  }
+
+  // Heil-Item wählen, wenn es ruhig ist (kein Gegner in Sicht, nicht in der Luft, nicht am Steuer)
+  wantHeal(dt) {
+    const p = this.p;
+    if (this.target) this.calm = 0;
+    else this.calm += dt;
+    if (p.heal || this.calm < HEAL_CALM || p.gliding || p.climbing || p.reviving || (p.vehicle && p.seat === 0)) return 0;
+    const lowHp = p.hp < p.maxHp * HEAL_HP;
+    const lowShield = p.vest > 0 && p.armor < vestShield(p.vest) * HEAL_SHIELD;
+    if (!lowHp && !lowShield) return 0;
+    const i = pickHeal(p);
+    return i >= 0 ? i + 1 : 0;
   }
 
   // Erkunden: letzte Feindsichtung oder zufälliger freier Punkt innerhalb der (zukünftigen) Zone

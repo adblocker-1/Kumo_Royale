@@ -90,6 +90,41 @@
 }
 #hud .me-card .bar span { font-size: .9rem; font-weight: 800; }
 
+/* Weste und Helm (Stufe 1–3) als kleine Stempel neben dem Namen */
+#gear { display: flex; gap: 4px; flex: none; }
+#gear:empty { display: none; }
+#gear .gb {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0 4px 0 3px; height: 16px;
+  font-size: .64rem; font-weight: 800; color: #fff; background: var(--tc); border: 1.5px solid var(--ink); border-radius: 2px;
+}
+#gear .gb svg { width: 11px; height: 11px; fill: currentColor; }
+/* Gesperrte Schildplatten (ohne bzw. mit schwacher Weste) schraffiert */
+#hud .me-card .bar.armor #armor-cap {
+  position: absolute; top: 0; bottom: 0; right: 0; width: var(--locked, 100%); z-index: 1; pointer-events: none;
+  background: repeating-linear-gradient(45deg, #2a211833 0 3px, transparent 3px 6px), #d9d1c2;
+}
+/* Heil-Items unter der eigenen Anzeige */
+.heals { display: flex; gap: 6px; font-family: var(--type); color: var(--ink); }
+.heals:empty { display: none; }
+.heal {
+  display: flex; align-items: center; gap: 5px; padding: 3px 7px;
+  background: var(--paper-bg); border: 1.5px solid var(--ink); border-radius: 1px; box-shadow: 2px 3px 0 #2a211840;
+}
+.heal:nth-child(1) { transform: rotate(-1deg); }
+.heal:nth-child(3) { transform: rotate(1.2deg); }
+.heal .hicon { width: 15px; height: 15px; flex: none; border: 2px solid var(--ink); }
+.heal.bandage .hicon { border-radius: 50%; background: radial-gradient(circle, #c9b48a 0 28%, #f6efdf 30%); }
+.heal.medkit .hicon { border-radius: 2px; background: linear-gradient(#ff4d6d, #ff4d6d) center / 10px 3px no-repeat, linear-gradient(#ff4d6d, #ff4d6d) center / 3px 10px no-repeat, #fff; }
+.heal.potion .hicon { border-radius: 50% 50% 45% 45%; background: radial-gradient(circle at 40% 40%, #bfe6ff, #2f8cff 70%); }
+.heal .n { font: 700 1.05rem var(--serif); min-width: 12px; text-align: center; }
+.heal .key {
+  display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px;
+  font-size: .64rem; font-weight: 800; border: 1.5px solid var(--ink); border-radius: 2px; background: #fff8;
+}
+.heal.empty { opacity: .45; }
+.heal.on { background: #e5f7e9; }
+.heals .qhint { align-self: center; font-size: .66rem; font-weight: 800; color: var(--paper-bg); text-shadow: 0 1px 2px #000a; white-space: nowrap; }
+
 /* ---------- Unten rechts: Waffen ---------- */
 .hud-br { position: absolute; right: var(--hud-pad); bottom: var(--hud-pad); }
 .weapons { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; font-family: var(--type); color: var(--ink); }

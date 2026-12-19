@@ -261,6 +261,8 @@
       </div>
       <!-- Nachladen: Fortschritt unter dem Fadenkreuz -->
       <div id="reload-bar" class="hidden" aria-hidden="true"><span>Reloading</span><div class="track"><div id="reload-fill"></div></div></div>
+      <!-- Heil-Item wird benutzt: Name, verbleibende Zeit, Fortschritt -->
+      <div id="heal-bar" class="hidden" aria-hidden="true"><span id="heal-text"></span><div class="track"><div id="heal-fill"></div></div></div>
       <!-- Niedergeschlagen / Wiederbeleben (Duo/Squad): Text und Fortschritt -->
       <div id="revive-panel" class="pill hidden" aria-live="polite">
         <span id="revive-text"></span>
@@ -270,10 +272,12 @@
       <div class="hud-bl">
         <ul id="team-panel" class="team-panel hidden" aria-label="Your team"></ul>
         <div class="me-card">
-          <div class="me-head"><i id="me-dot" aria-hidden="true"></i><b id="me-name"></b><span id="armor-text"></span></div>
-          <div class="bar armor"><div id="armor-fill"></div></div>
+          <div class="me-head"><i id="me-dot" aria-hidden="true"></i><b id="me-name"></b><span id="gear" aria-label="Vest and helmet"></span><span id="armor-text"></span></div>
+          <div class="bar armor"><div id="armor-fill"></div><i id="armor-cap" aria-hidden="true"></i></div>
           <div class="bar hp"><div id="hp-fill"></div><span id="hp-text"></span></div>
         </div>
+        <!-- Heil-Items (Verband, Medikit, Schildtrank) mit Tasten -->
+        <div id="heals" class="heals" aria-label="Healing items"></div>
       </div>
       <!-- Unten rechts: aktive Waffe groß, die anderen Plätze klein darüber, Granaten daneben -->
       <div class="hud-br">
@@ -296,7 +300,7 @@
       <div class="panel lock-panel">
         <h2>Click here to activate the controls</h2>
         <p>The match keeps running. Move the mouse to turn the camera. Press <kbd>Esc</kbd> to release it again.</p>
-        <p class="small muted"><span data-key="move">WASD</span> move · <span data-key="sprint">Shift</span> sprint · <span data-key="jump">Space</span> jump (2× double jump, hold at a wall = climb) · <span data-key="crouch">C</span> crouch/slide · <span data-key="fire">Left click</span> attack · <span data-key="use">E</span> pick up · <span data-key="vehicle">F</span> enter vehicle · <span data-key="slot1">1</span>/<span data-key="slot2">2</span>/<span data-key="slot3">3</span> weapons · <span data-key="frag">G</span>/<span data-key="smoke">H</span> hold and release a grenade · change keys in the menu under Settings</p>
+        <p class="small muted"><span data-key="move">WASD</span> move · <span data-key="sprint">Shift</span> sprint · <span data-key="jump">Space</span> jump (2× double jump, hold at a wall = climb) · <span data-key="crouch">C</span> crouch/slide · <span data-key="fire">Left click</span> attack · <span data-key="use">E</span> pick up · <span data-key="vehicle">F</span> enter vehicle · <span data-key="slot1">1</span>/<span data-key="slot2">2</span>/<span data-key="slot3">3</span> weapons · <span data-key="frag">G</span>/<span data-key="smoke">H</span> hold and release a grenade · <span data-key="heal">Q</span> heal · change keys in the menu under Settings</p>
         <div class="row">
           <button id="btn-leave-match" class="small-btn">Leave match</button>
         </div>

@@ -5,7 +5,8 @@
 //   FWD = Gas, BACK = Bremsen bzw. Rückwärts, LEFT/RIGHT = Lenken, JUMP = Handbremse.
 // Ein- und Aussteigen (KEY.VEHICLE) erledigt der Server, nicht diese Physik.
 import { KEY, GRAVITY, WATER_LEVEL, PLAYER_RADIUS, ARENA_HALF } from './constants.js';
-import { collidersNear, groundHeight, pointInsideCollider, rayBox, bodyHeight } from './world.js';
+import { collidersNear, groundHeight, pointInsideCollider, rayBox, bodyHeight, breakBreakable } from './world.js';
+import { BREAK_VEHICLE_SPEED } from './gear.js';
 import { fireAt } from './ruins.js';
 
 // Reihenfolge ist Teil des Protokolls (Index im Snapshot): neue Typen nur hinten anhängen
@@ -155,6 +156,9 @@ export function stepVehicle(world, v, keys, dt) {
   v.crash = 0;
   v.harm = 0;
   v.steer = steerIn;
+  // Zerstörbare Holzdeckung: ab BREAK_VEHICLE_SPEED fährt das Fahrzeug einfach hindurch. Die IDs sammeln sich in
+  // v.broke, bis Server bzw. Client sie abholen (und die Liste leeren).
+  if (Math.abs(v.speed) >= BREAK_VEHICLE_SPEED && world.breakables?.length) breakThrough(world, v, T, dt);
   let sp = v.speed;
   let fx = -Math.sin(v.h);
   let fz = -Math.cos(v.h);
@@ -336,6 +340,27 @@ function resolveVehicle(world, v, T, fx, fz, R, off) {
 }
 
 // Lage eines Punkts relativ zum Fahrzeug: a = entlang der Fahrtrichtung, b = nach rechts
+// Holzteile vor bzw. unter dem Fahrzeug (bis eine Schrittweite voraus) zerbrechen. Server und Vorhersage
+// rechnen das gleich; der Server meldet die IDs im Snapshot (bk).
+function breakThrough(world, v, T, dt) {
+  const reach = T.length / 2 + Math.abs(v.speed) * dt + 0.4;
+  const hits = [];
+  for (const c of collidersNear(world, v.x, v.z, reach + 1.5)) {
+    if (c.brk === undefined || v.y + T.height < c.y0 || v.y > c.y0 + c.h) continue;
+    // Punkt des Holzteils, der dem Fahrzeug am nächsten liegt, in Fahrzeugkoordinaten
+    const px = Math.max(c.x - c.hx, Math.min(c.x + c.hx, v.x));
+    const pz = Math.max(c.z - c.hz, Math.min(c.z + c.hz, v.z));
+    const { a, b } = vehicleLocal(v, px, pz);
+    const ahead = v.speed >= 0 ? a : -a;
+    if (ahead > reach || ahead < -T.length / 2 - 0.2 || Math.abs(b) > T.width / 2 + 0.25) continue;
+    hits.push(c.brk);
+  }
+  for (const id of hits) {
+    if (!breakBreakable(world, id)) continue;
+    (v.broke || (v.broke = [])).push(id);
+  }
+}
+
 export function vehicleLocal(v, x, z) {
   const fx = -Math.sin(v.h);
   const fz = -Math.cos(v.h);

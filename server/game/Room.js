@@ -2,7 +2,7 @@
 // Bewegung, Treffer, Lebenspunkte, Beute, Zone, Ausscheiden und Sieg.
 import {
   TICK_DT, FINALE_SECONDS, FINALE_TIME_SCALE, SNAPSHOT_EVERY_TICKS, KEY, FLAG, MAX_ARMOR, PLAYER_HEIGHT,
-  PICKUP_RANGE, HEADSHOT_HEIGHT, MEDKIT_HEAL, ARMOR_PICKUP,
+  PICKUP_RANGE, HEADSHOT_HEIGHT,
   DOWN_HP, DOWN_BLEED, REVIVE_SECONDS, REVIVE_RANGE, REVIVE_HP, CLIMB_REGRIP,
 } from '../../shared/constants.js';
 import { sanitizeTeamSize, teamForIndex } from '../../shared/teams.js';
@@ -18,7 +18,13 @@ import { mulberry32, pick, pickWeighted, randRange } from '../../shared/rng.js';
 import {
   createWorld, stepPlayer, aimPivot, aimDirection, raycastWorld, rayCylinder,
   hasLineOfSight, reachableLoot, bodyHeight, eyeHeight, fallDamage,
+  addCollider, breakBreakable, pointInsideCollider, groundHeight,
 } from '../../shared/world.js';
+import {
+  GEAR_TIERS, vestShield, helmetFactor, vestBetter, HEAL_KINDS, HEALS, healStats, healUseful, applyHeal,
+  AIRDROP, airdropCount, airdropLandTime, AIRDROP_WEAPONS, AIRDROP_ROCKET_CHANCE,
+  BREAK_MELEE_FACTOR, BREAK_SPLASH_FACTOR, BREAK_VEHICLE_SPEED,
+} from '../../shared/gear.js';
 import { createDragonRoute, dragonAt, dragonYaw } from '../../shared/dragon.js';
 import { Zone } from './Zone.js';
 import { getMap } from '../../shared/maps.js';
@@ -69,8 +75,16 @@ const RARITY_WEIGHTS_RICH = [[0, 25], [1, 35], [2, 27], [3, 13]];
 // Panzerfaust als Bodenbeute (Gewicht neben den anderen Waffen, Summe ≈ 100 bzw. 110; Annahme)
 const ROCKET_WEIGHT = 0.8;
 const ROCKET_WEIGHT_RICH = 3;
-// Bodenbeute je Fundort: Waffe, Munition, Medikit, Schild, Sprenggranaten, Rauchgranaten (Annahme)
-const LOOT_WEIGHTS = [['weapon', 42], ['ammo', 24], ['medkit', 18], ['armor', 16], ['frag', 14], ['smoke', 9]];
+// Bodenbeute je Fundort: Waffe, Munition, Westen, Helme, Heil-Items, Granaten (Annahme)
+const LOOT_WEIGHTS = [
+  ['weapon', 42], ['ammo', 24], ['vest', 9], ['helmet', 8], ['bandage', 12], ['medkit', 5], ['potion', 9],
+  ['frag', 14], ['smoke', 9],
+];
+// Stufe von Westen und Helmen am Boden (besondere Orte liefern Besseres)
+const TIER_WEIGHTS = [[1, 58], [2, 31], [3, 11]];
+const TIER_WEIGHTS_RICH = [[1, 30], [2, 44], [3, 26]];
+// Tasten, die das Benutzen eines Heil-Items abbrechen (Laufen geht)
+const HEAL_CANCEL_KEYS = KEY.SPRINT | KEY.FIRE | KEY.AIM | KEY.RELOAD | KEY.FRAG | KEY.SMOKE | KEY.VEHICLE;
 
 export class Room {
   /**
@@ -122,6 +136,10 @@ export class Room {
     this.loot = new Map();
     this.nextLootId = 1;
     this.fx = [];
+    this.airdrops = []; // Versorgungskisten dieser Partie
+    this.nextAirdropAt = Infinity;
+    this.airdropsLeft = 0;
+    this.brokenNow = []; // seit dem letzten Snapshot zerstörte Holzteile (IDs)
     this.rockets = []; // fliegende Raketen der Panzerfaust
     this.nextRocketId = 1;
     this.grenades = []; // geworfene Granaten (fliegen, rollen oder liegen bis zur Zündung)
@@ -167,6 +185,8 @@ export class Room {
       slots: emptySlots(stats), active: 0, cooldown: 0, bloom: 0,
       // Granaten [Spreng, Rauch], bereitgehaltene Art (0 = keine, 1 = Spreng, 2 = Rauch), Wurfpause
       gren: [0, 0], grenHold: 0, grenHoldT: 0, grenLet: 0, throwCd: 0, reload: null,
+      // Ausrüstung: Weste und Helm (Stufe 0–3), Heil-Items [Verband, Medikit, Schildtrank], laufende Heilung
+      vest: 0, helmet: 0, heals: [0, 0, 0], heal: null,
       queue: [], tokens: 3, lastSeq: -1, lastQueuedSeq: -1, lastInputAt: 0, prevKeys: 0,
       kills: 0, damage: 0, place: 0, killedBy: null, zoneAcc: 0, fireAcc: 0, brain: null,
       hist: [], viewT: null, vehicle: null, seat: 0, leanUntil: 0,
@@ -374,6 +394,10 @@ export class Room {
     this.smokes = [];
     this.spawnLoot();
     this.spawnVehicles();
+    this.airdrops = [];
+    this.airdropsLeft = airdropCount(this.map);
+    this.nextAirdropAt = this.map.fast ? AIRDROP.firstFast : AIRDROP.first;
+    this.airdropRand = mulberry32(this.seed ^ 0xa1d409);
     this.state = 'playing';
 
     const roster = [...this.players.values()].map((p) => ({ id: p.id, name: p.name, character: p.character, bot: p.isBot, team: p.team }));
@@ -447,6 +471,9 @@ export class Room {
         weapons++;
         const rich = spot.kind === 'center' || spot.kind === 'tower' || (fast?.richLoot && this.rand() < 0.5);
         this.addLoot({ t: 'weapon', ...this.randomWeapon(rich), x: spot.x, y: spot.y, z: spot.z }, false);
+      } else if (type === 'vest' || type === 'helmet') {
+        const rich = spot.kind === 'center' || spot.kind === 'tower' || (fast?.richLoot && this.rand() < 0.5);
+        this.addLoot({ t: type, r: pickWeighted(this.rand, rich ? TIER_WEIGHTS_RICH : TIER_WEIGHTS), x: spot.x, z: spot.z }, false);
       } else {
         this.addLoot({ t: type, x: spot.x, y: spot.y, z: spot.z }, false);
       }
@@ -522,8 +549,14 @@ export class Room {
       it.a = typeof item.a === 'number' ? item.a : BASE_WEAPONS[item.w].ammoPickup;
     } else if (it.t === 'frag' || it.t === 'smoke') {
       it.a = typeof item.a === 'number' ? item.a : GRENADE_PICKUP[GRENADE_KINDS.indexOf(it.t)];
+    } else if (it.t === 'vest' || it.t === 'helmet') {
+      it.r = Math.max(1, Math.min(GEAR_TIERS, item.r | 0));
+      // Weste: gespeicherter Schild (neue Westen sind voll, abgelegte behalten ihren Rest)
+      if (it.t === 'vest') it.a = typeof item.a === 'number' ? Math.max(0, Math.min(vestShield(it.r), Math.ceil(item.a))) : vestShield(it.r);
+    } else if (HEALS[it.t]) {
+      it.a = typeof item.a === 'number' ? item.a : HEALS[it.t].pickup;
     }
-    it.y = this.world.heightAt(it.x, it.z);
+    it.y = typeof item.y === 'number' ? item.y : this.world.heightAt(it.x, it.z);
     this.loot.set(id, it);
     if (announce) this.lootAdded.push(serializeLoot(it));
     return it;
@@ -531,6 +564,12 @@ export class Room {
 
   removeLoot(id) {
     if (this.loot.delete(id)) this.lootRemoved.push(id);
+  }
+
+  // Abgelegte Weste bzw. abgelegter Helm fällt hinter die Figur
+  dropGear(p, t, r, shield) {
+    const a = p.yaw + Math.PI + (t === 'vest' ? 0.5 : -0.5);
+    this.addLoot({ t, r, a: shield, x: p.x - Math.sin(a) * 0.9, z: p.z - Math.cos(a) * 0.9 });
   }
 
   // Schrittweite der Physik: in der Siegeszeitlupe verlangsamt. Die Partiezeit (this.time)
@@ -589,6 +628,7 @@ export class Room {
         p.zoneAcc = 0;
       }
     }
+    this.updateAirdrops();
     if (this.world.fires?.length) this.tickFires(dt);
     if (this.shinkansen) this.tickShinkansen();
     if (this.state !== 'playing') return;
@@ -638,16 +678,20 @@ export class Room {
     if (p.downed || p.vehicle) p.grenHold = p.grenLet = 0; // bereitgehaltene Granate wird wieder eingesteckt
     if (p.downed) {
       if (p.reload) this.stopReload(p);
+      if (p.heal) this.stopHeal(p);
       // Niedergeschlagen: nur kriechen (stepPlayer begrenzt die Tasten), kein Kampf, keine Beute, kein Fahrzeug
       stepPlayer(this.world, p, inp.k, inp.y, dt);
       if (this.vehicleList.length) pushOutOfVehicles(p, this.vehicleList);
       if (p.fallDrop > 0) this.applyFallDamage(p, p.fallDrop);
       return;
     }
+    let switched = false;
     if (inp.w >= 0 && inp.w < p.slots.length && p.slots[inp.w] && inp.w !== p.active) {
       p.active = inp.w;
       p.bloom = 0;
+      switched = true;
     }
+    if (p.heal || inp.h) this.updateHeal(p, inp, dt, switched);
     if (p.vehicle) {
       if (p.seat === 0) this.drive(p, inp.k, edge, dt);
       else this.passenger(p, inp.k, edge, dt);
@@ -678,11 +722,56 @@ export class Room {
       p.cooldown = Math.max(p.cooldown, CLIMB_REGRIP);
       return;
     }
-    if ((edge & KEY.USE) && !p.gliding && !useTaken && !this.tryStartRevive(p)) this.tryPickupWeapon(p);
+    if ((edge & KEY.USE) && !p.gliding && !useTaken && !this.tryStartRevive(p) && !this.tryOpenAirdrop(p)) this.tryPickupWeapon(p);
     this.handleThrow(p, inp.k, dt);
     this.updateReload(p, dt);
     if ((edge & KEY.RELOAD) && !p.reviving) this.startReload(p);
     if ((inp.k & KEY.FIRE) && !p.gliding && !p.reviving && !p.grenHold && p.cooldown <= 0) this.fire(p);
+  }
+
+  // ---------- Heil-Items ----------
+
+  // Heil-Item benutzen (Eingabe h = Index + 1): Es wirkt nach HEALS[…].time Sekunden. Laufen geht; Sprinten,
+  // Schießen, Zielen, Nachladen, Granate, Waffenwechsel, Fahrzeug und dieselbe Taste noch einmal brechen ab.
+  updateHeal(p, inp, dt, switched) {
+    const want = inp.h ? inp.h - 1 : -1;
+    if (p.heal) {
+      const again = want === p.heal.i;
+      if (again || switched || (inp.k & HEAL_CANCEL_KEYS) || !this.canHeal(p) || p.heals[p.heal.i] <= 0) {
+        this.stopHeal(p);
+        if (again) return;
+      } else if (want >= 0) {
+        this.stopHeal(p); // anderes Item gewählt: von vorn beginnen
+      }
+    }
+    if (!p.heal && want >= 0) this.startHeal(p, want);
+    const H = p.heal;
+    if (!H) return;
+    H.t += dt;
+    if (H.t + 1e-6 < H.time) return;
+    p.heals[H.i] -= 1;
+    applyHeal(H.i, p);
+    p.heal = null;
+    this.fx.push({ k: 'hl', s: p.id, n: H.i, e: 1 });
+  }
+
+  canHeal(p) {
+    return p.alive && !p.downed && !p.gliding && !p.riding && !p.climbing && !p.reviving && !(p.vehicle && p.seat === 0);
+  }
+
+  startHeal(p, i) {
+    if (i < 0 || i >= HEAL_KINDS.length || p.heals[i] <= 0 || !this.canHeal(p) || !healUseful(i, p)) return false;
+    if (p.reload) this.stopReload(p);
+    p.grenHold = p.grenLet = 0;
+    p.heal = { i, t: 0, time: healStats(i).time };
+    this.fx.push({ k: 'hl', s: p.id, n: i, e: 0 });
+    return true;
+  }
+
+  stopHeal(p) {
+    if (!p.heal) return;
+    this.fx.push({ k: 'hl', s: p.id, n: p.heal.i, e: 2 });
+    p.heal = null;
   }
 
   // ---------- Nachladen ----------
@@ -933,6 +1022,7 @@ export class Room {
     }
     if ((edge & KEY.SEAT) && this.switchSeat(p)) return;
     stepVehicle(this.world, v, keys, dt);
+    this.noteVehicleBreaks(v);
     this.seatAll(v);
     if (v.crash > 0) this.vehicleImpact(v, v.crash, null, v.harm);
   }
@@ -1107,6 +1197,7 @@ export class Room {
         continue;
       }
       stepVehicle(this.world, v, 0, dt);
+      this.noteVehicleBreaks(v);
       if (v.crash > 0) this.vehicleImpact(v, v.crash, null, v.harm);
       if (v.onGround && Math.abs(v.speed) < 0.05) {
         v.speed = 0;
@@ -1262,6 +1353,7 @@ export class Room {
       const d = Math.hypot(o.x - v.x, o.z - v.z);
       if (d < EXPLOSION_RADIUS) this.damageVehicle(o, 160 * (1 - d / EXPLOSION_RADIUS), attacker, 'explosion');
     }
+    this.splashWood(v.x, cy, v.z, EXPLOSION_RADIUS, EXPLOSION_DAMAGE, (d) => 1 - d / EXPLOSION_RADIUS);
   }
 
   // Auf dem Drachen: Position folgt der Route; Leertaste springt ab (sobald über der Karte),
@@ -1433,6 +1525,114 @@ export class Room {
       if (k > 0) this.damageVehicle(v, B.vehicle * k, attacker, cause);
       if (this.state !== 'playing') return;
     }
+    this.splashWood(x, y, z, R, B.damage, B.factor);
+  }
+
+  // ---------- Versorgungskisten (Airdrops) ----------
+
+  // Alle AIRDROP.every Sekunden schwebt eine Kiste am Fallschirm in die nächste Zone. Rotes Rauchsignal am
+  // Landepunkt ab der Ankündigung (Client). Gelandet ist sie ein Hindernis; Taste E öffnet sie.
+  updateAirdrops() {
+    if (this.airdropsLeft > 0 && this.time >= this.nextAirdropAt && !this.finale) this.spawnAirdrop();
+    for (const d of this.airdrops) {
+      if (d.state !== 0 || this.time < d.land) continue;
+      d.state = 1;
+      const H = AIRDROP.half;
+      d.c = addCollider(this.world, { t: 'b', x: d.x, z: d.z, hx: H, hz: H, h: AIRDROP.boxHeight + 0.35, y0: d.y - 0.35, type: 'crate' });
+    }
+  }
+
+  spawnAirdrop() {
+    const spot = this.airdropSpot();
+    if (!spot) {
+      this.nextAirdropAt = this.time + 3; // kein freier Platz gefunden: gleich noch einmal versuchen
+      return null;
+    }
+    this.airdropsLeft--;
+    this.nextAirdropAt = this.time + (this.map.fast ? AIRDROP.everyFast : AIRDROP.every);
+    const d = { id: this.airdrops.length + 1, x: spot.x, y: spot.y, z: spot.z, t0: this.time, land: airdropLandTime(this.time), state: 0, openT: 0, c: null };
+    this.airdrops.push(d);
+    this.log.info?.(`[Raum ${this.id}] Versorgungskiste ${d.id} bei ${Math.round(d.x)}/${Math.round(d.z)}`);
+    return d;
+  }
+
+  // Freie, ebene Stelle im Kreis der nächsten Zone (nicht im Wasser, nicht unter Dächern oder Brücken)
+  airdropSpot() {
+    const rand = this.airdropRand;
+    const to = this.zone.to || { cx: 0, cz: 0, r: this.world.half };
+    const lim = this.world.half - 12;
+    for (let i = 0; i < 80; i++) {
+      const a = rand() * Math.PI * 2;
+      const r = Math.sqrt(rand()) * Math.max(10, to.r * (i < 50 ? 0.7 : 1));
+      const x = Math.max(-lim, Math.min(lim, to.cx + Math.cos(a) * r));
+      const z = Math.max(-lim, Math.min(lim, to.cz + Math.sin(a) * r));
+      const y = this.world.heightAt(x, z);
+      if (y < -2.6 || pointInsideCollider(this.world, x, z, 2.2)) continue;
+      // Nichts über der Stelle (Hochbahn, Brücke, Turm): von oben fällt der Strahl bis auf den Boden
+      if (groundHeight(this.world, x, z, 400) > y + 0.3) continue;
+      if (!hasLineOfSight(this.world, x, y + 1.5, z, x, y + 60, z)) continue;
+      if (this.airdrops.some((o) => Math.hypot(o.x - x, o.z - z) < 40)) continue;
+      return { x, y, z };
+    }
+    return null;
+  }
+
+  // Taste E neben einer gelandeten Kiste: Inhalt fällt im Kreis um die Kiste
+  tryOpenAirdrop(p) {
+    const reach = AIRDROP.openRange + AIRDROP.half;
+    const d = this.airdrops.find((o) => o.state === 1 && Math.hypot(o.x - p.x, o.z - p.z) <= reach && Math.abs(p.y - o.y) < 2.6);
+    if (!d) return false;
+    this.openAirdrop(d);
+    return true;
+  }
+
+  openAirdrop(d) {
+    d.state = 2;
+    d.openT = this.time;
+    const rand = this.airdropRand;
+    const w = pickWeighted(rand, AIRDROP_WEAPONS);
+    const items = [
+      { t: 'weapon', w, r: clampRarity(w, 3) },
+      { t: 'vest', r: 3 },
+      { t: 'helmet', r: 3 },
+      { t: 'medkit', a: 1 },
+      { t: 'potion', a: 2 },
+    ];
+    if (rand() < AIRDROP_ROCKET_CHANCE) items.splice(1, 0, { t: 'weapon', w: 'rocket', r: 3 });
+    const R = AIRDROP.half + 1.1;
+    items.forEach((it, i) => {
+      const a = (i / items.length) * Math.PI * 2 + 0.4;
+      this.addLoot({ ...it, x: d.x + Math.cos(a) * R, z: d.z + Math.sin(a) * R });
+    });
+  }
+
+  // ---------- Zerstörbare Holzdeckung ----------
+
+  damageBreakable(id, amount) {
+    const b = this.world.breakables[id];
+    if (!b || b.broken || !(amount > 0)) return;
+    b.hp -= amount;
+    if (b.hp <= 0 && breakBreakable(this.world, id)) this.brokenNow.push(id);
+  }
+
+  // Explosion: Holzteile im Umkreis (Abstand zur nächsten Stelle des Teils) nehmen Flächenschaden
+  splashWood(x, y, z, R, damage, factor) {
+    for (const b of this.world.breakables) {
+      if (b.broken) continue;
+      const px = Math.max(b.x - b.hx, Math.min(b.x + b.hx, x));
+      const pz = Math.max(b.z - b.hz, Math.min(b.z + b.hz, z));
+      const py = Math.max(b.y0, Math.min(b.y0 + b.h, y));
+      const d = Math.hypot(px - x, py - y, pz - z);
+      if (d >= R) continue;
+      this.damageBreakable(b.id, damage * factor(d) * BREAK_SPLASH_FACTOR);
+    }
+  }
+
+  // Fahrzeug ist durch Holzteile gebrochen (shared/vehicles.js stepVehicle)
+  noteVehicleBreaks(v) {
+    if (!v.broke?.length) return;
+    for (const id of v.broke) this.brokenNow.push(id);
+    v.broke.length = 0;
   }
 
   // ---------- Lag-Ausgleich ----------
@@ -1499,6 +1699,8 @@ export class Room {
 
   hitscan(p, piv, dx, dy, dz, W) {
     const worldT = raycastWorld(this.world, piv.x, piv.y, piv.z, dx, dy, dz, W.range);
+    const hitC = this.world.rayHit;
+    const wood = hitC && hitC.brk !== undefined ? hitC : null; // zerstörbare Holzdeckung
     let best = worldT === Infinity ? W.range : worldT;
     let victim = null;
     let victimY = 0;
@@ -1533,7 +1735,12 @@ export class Room {
     const ex = piv.x + dx * best;
     const ey = piv.y + dy * best;
     const ez = piv.z + dz * best;
-    this.fx.push({ k: 't', s: p.id, w: weaponIndex(W.id), r: W.rarity, b: [r2(ex), r2(ey), r2(ez)], h: victim ? 1 : car ? 3 : worldT !== Infinity ? 2 : 0 });
+    const woodHit = !victim && !car && wood && best === worldT;
+    this.fx.push({ k: 't', s: p.id, w: weaponIndex(W.id), r: W.rarity, b: [r2(ex), r2(ey), r2(ez)], h: victim ? 1 : car ? 3 : woodHit ? 4 : worldT !== Infinity ? 2 : 0 });
+    if (woodHit) {
+      this.damageBreakable(wood.brk, damageAtDistance(W, best));
+      return;
+    }
     if (car) {
       const dmg = Math.max(1, Math.round(damageAtDistance(W, best)));
       this.fx.push({ k: 'vd', v: car.id, a: p.id, d: dmg, x: r2(ex), y: r2(ey), z: r2(ez) });
@@ -1572,7 +1779,18 @@ export class Room {
         best = q;
       }
     }
-    if (best) this.applyDamage(best, W.damage * p.stats.blade, p, W.id, false, W.pierce || 0);
+    if (best) {
+      this.applyDamage(best, W.damage * p.stats.blade, p, W.id, false, W.pierce || 0);
+      return;
+    }
+    // Keine Figur getroffen: Holzteil in Reichweite vor der Klinge?
+    const eye = eyeHeight(p);
+    const t = raycastWorld(this.world, p.x, p.y + eye * 0.75, p.z, fx, 0, fz, W.range + 0.3);
+    const c = this.world.rayHit;
+    if (t !== Infinity && c && c.brk !== undefined) {
+      this.fx.push({ k: 'wh', i: c.brk, x: r2(p.x + fx * t), y: r2(p.y + eye * 0.75), z: r2(p.z + fz * t) });
+      this.damageBreakable(c.brk, W.damage * p.stats.blade * BREAK_MELEE_FACTOR);
+    }
   }
 
   applyDamage(v, rawAmount, attacker, weaponId, head, pierce = 0) {
@@ -1581,6 +1799,8 @@ export class Room {
     if (attacker && attacker !== v && attacker.team === v.team) return;
     // Insassen: die Karosserie dämpft jeden Schaden (Motorrad 100 %, Sportwagen 75 %, Jeep 50 %)
     if (v.vehicle) rawAmount *= vehicleStats(v.vehicle.type).occupant ?? 1;
+    // Helm: Kopftreffer richten weniger Schaden an (Stufe 1–3: 20/30/40 %)
+    if (head && v.helmet) rawAmount *= helmetFactor(v.helmet);
     const amount = Math.max(1, Math.round(rawAmount));
     // pierce: dieser Anteil geht am Schild vorbei direkt auf die Lebenspunkte
     const direct = Math.round(amount * pierce);
@@ -1702,7 +1922,21 @@ export class Room {
       const a = (i++ / 2) * Math.PI + this.rand();
       this.addLoot({ t: 'weapon', w: slot.w, r: slot.r, a: Math.max(slot.ammo, Math.ceil(BASE_WEAPONS[slot.w].ammoPickup / 3)), x: v.x + Math.cos(a) * 1.2, z: v.z + Math.sin(a) * 1.2 });
     }
-    if (this.rand() < 0.5) this.addLoot({ t: 'medkit', x: v.x, z: v.z });
+    // Ausrüstung: Weste (mit Rest-Schild), Helm und alle Heil-Items; wer keine hatte, lässt manchmal Verbände fallen
+    if (v.vest) this.addLoot({ t: 'vest', r: v.vest, a: Math.max(0, v.armor), x: v.x - 0.9, z: v.z - 0.5 });
+    if (v.helmet) this.addLoot({ t: 'helmet', r: v.helmet, x: v.x - 0.5, z: v.z + 0.9 });
+    let heals = 0;
+    for (let k = 0; k < HEAL_KINDS.length; k++) {
+      if (v.heals[k] <= 0) continue;
+      const a = Math.PI * (0.25 + k * 0.5);
+      this.addLoot({ t: HEAL_KINDS[k], a: v.heals[k], x: v.x + Math.cos(a) * 0.7, z: v.z + Math.sin(a) * 0.7 });
+      heals++;
+    }
+    if (!heals && this.rand() < 0.5) this.addLoot({ t: 'bandage', a: 2, x: v.x, z: v.z });
+    v.vest = v.helmet = 0;
+    v.armor = 0;
+    v.heals = [0, 0, 0];
+    v.heal = null;
     for (let k = 0; k < GRENADE_KINDS.length; k++) {
       if (v.gren[k] > 0) this.addLoot({ t: GRENADE_KINDS[k], a: v.gren[k], x: v.x + (k ? -0.9 : 0.9), z: v.z + 0.6 });
     }
@@ -1757,15 +1991,31 @@ export class Room {
             }
           }
           if (any) this.removeLoot(it.id);
-        } else if (it.t === 'medkit') {
-          if (p.hp < p.maxHp) {
-            p.hp = Math.min(p.maxHp, p.hp + MEDKIT_HEAL);
-            this.removeLoot(it.id);
-          }
-        } else if (it.t === 'armor') {
-          if (p.armor < MAX_ARMOR) {
-            p.armor = Math.min(MAX_ARMOR, p.armor + ARMOR_PICKUP);
-            this.removeLoot(it.id);
+        } else if (it.t === 'vest') {
+          // Bessere Weste anziehen (sie bringt ihren Schild mit); gleiche Stufe mit mehr Schild wird getauscht
+          if (!vestBetter(p.vest, p.armor, it.r, it.a)) continue;
+          const old = p.vest;
+          const oldShield = p.armor;
+          p.vest = it.r;
+          p.armor = Math.min(vestShield(p.vest), it.a);
+          this.removeLoot(it.id);
+          if (old) this.dropGear(p, 'vest', old, oldShield);
+          this.fx.push({ k: 'eq', s: p.id, t: 0, r: p.vest });
+        } else if (it.t === 'helmet') {
+          if (it.r <= p.helmet) continue;
+          const old = p.helmet;
+          p.helmet = it.r;
+          this.removeLoot(it.id);
+          if (old) this.dropGear(p, 'helmet', old, 0);
+          this.fx.push({ k: 'eq', s: p.id, t: 1, r: p.helmet });
+        } else if (HEALS[it.t]) {
+          // Heil-Items in den Rucksack, so viele Platz haben; der Rest bleibt liegen
+          const k = HEAL_KINDS.indexOf(it.t);
+          const take = Math.min(HEALS[it.t].max - p.heals[k], it.a);
+          if (take > 0) {
+            p.heals[k] += take;
+            it.a -= take;
+            if (it.a <= 0) this.removeLoot(it.id);
           }
         } else if (it.t === 'frag' || it.t === 'smoke') {
           // Granaten: so viele mitnehmen, wie Platz ist; der Rest bleibt liegen
@@ -1970,13 +2220,14 @@ export class Room {
       if (p.reviving) flags |= FLAG.REVIVE;
       if (p.gliding && p.chute === false && !p.riding) flags |= FLAG.FREEFALL;
       const slot = p.slots[p.active];
-      entries.set(p.id, [p.id, r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch), Math.max(0, Math.ceil(p.hp)), Math.ceil(p.armor), flags, weaponIndex(slot ? slot.w : 'blade'), p.kills, slot ? slot.r : 0]);
+      entries.set(p.id, [p.id, r2(p.x), r2(p.y), r2(p.z), r3(p.yaw), r3(p.pitch), Math.max(0, Math.ceil(p.hp)), Math.ceil(p.armor), flags, weaponIndex(slot ? slot.w : 'blade'), p.kills, slot ? slot.r : 0, p.vest * 4 + p.helmet, p.heal ? p.heal.i + 1 : 0]);
       // Für alle Spieler: nur Status und Eliminierungen (für Übersicht und Killfeed), keine Position
       roster.push([p.id, p.alive ? 1 : 0, p.kills]);
     }
     const zone = this.zone.serialize();
     const aliveTeams = this.teamSize > 1 ? this.aliveTeamCount() : alive;
     const vehicleEntries = this.vehicleList.map((v) => [v, serializeVehicleState(v)]);
+    const airdrops = this.airdrops.map(serializeAirdrop);
     this.losCache = new Map();
     for (const viewer of this.players.values()) {
       if (!viewer.socketId) continue;
@@ -2000,11 +2251,14 @@ export class Room {
       const fx = this.fx.filter((f) => {
         if (f.k === 'h') return f.v === viewer.id || f.a === viewer.id || visible.has(f.v);
         if (f.k === 'vd') return f.a === viewer.id || withinRange(viewer, f, VIS_FAR);
-        if (f.k === 'vc' || f.k === 'vx' || f.k === 'rx' || f.k === 'gt' || f.k === 'gx' || f.k === 'gs') return withinRange(viewer, f, VIS_FAR);
+        if (f.k === 'vc' || f.k === 'vx' || f.k === 'rx' || f.k === 'gt' || f.k === 'gx' || f.k === 'gs' || f.k === 'wh') return withinRange(viewer, f, VIS_FAR);
         if (f.k === 'rl') return f.s === viewer.id || visible.has(f.s) || withinRange(viewer, f, VIS_FAR);
         return f.s === viewer.id || visible.has(f.s);
       });
       const common = { t: r3(this.time), a: alive, ta: aliveTeams, z: zone, p: players, r: roster, fx, la: this.lootAdded, lr: this.lootRemoved, v: vehicles };
+      // Versorgungskisten (für alle sichtbar, höchstens 4) und seit dem letzten Snapshot zerstörte Holzteile
+      if (airdrops.length) common.ad = airdrops;
+      if (this.brokenNow.length) common.bk = this.brokenNow;
       const me = {
         s: viewer.lastSeq,
         x: r3(viewer.x), y: r3(viewer.y), z: r3(viewer.z), vx: r3(viewer.vx), vz: r3(viewer.vz), vy: r3(viewer.vy),
@@ -2026,6 +2280,9 @@ export class Room {
         rl: viewer.reload ? [r2(viewer.reload.t), r2(viewer.reload.time)] : 0,
         ac: viewer.active,
         gr: [viewer.gren[0], viewer.gren[1]], // Granaten [Spreng, Rauch]
+        eq: [viewer.vest, viewer.helmet], // Weste und Helm (Stufe 0–3)
+        hi: viewer.heals.slice(), // Heil-Items [Verband, Medikit, Schildtrank]
+        hl: viewer.heal ? [viewer.heal.i, r2(viewer.heal.t), viewer.heal.time] : 0, // laufende Heilung
         gh: viewer.grenHold,
         hp: Math.max(0, Math.ceil(viewer.hp)),
         ar: Math.ceil(viewer.armor),
@@ -2038,7 +2295,13 @@ export class Room {
     this.fx = [];
     this.lootAdded = [];
     this.lootRemoved = [];
+    this.brokenNow = [];
   }
+}
+
+// Versorgungskiste im Snapshot: [ID, x, y (Boden), z, Startzeit, Zustand 0 fällt/1 gelandet/2 offen, Öffnungszeit]
+function serializeAirdrop(d) {
+  return [d.id, r2(d.x), r2(d.y), r2(d.z), r3(d.t0), d.state, d.openT ? r2(d.openT) : 0];
 }
 
 function reviveInfo(p) {
@@ -2091,7 +2354,10 @@ export function serializeLoot(it) {
     o.w = it.w;
     o.r = it.r;
     o.a = it.a;
-  }
+  } else if (it.t === 'vest' || it.t === 'helmet') {
+    o.r = it.r;
+    if (it.t === 'vest') o.a = it.a;
+  } else if (it.a) o.a = it.a;
   return o;
 }
 

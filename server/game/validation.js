@@ -3,6 +3,7 @@ import { CHARACTER_IDS, MAX_WEAPON_SLOTS } from '../../shared/characters.js';
 import { KEY_MASK, MAX_PITCH } from '../../shared/constants.js';
 import { MAP_IDS, DEFAULT_MAP } from '../../shared/maps.js';
 import { sanitizeTeamSize } from '../../shared/teams.js';
+import { HEAL_KINDS } from '../../shared/gear.js';
 
 // Teamgröße aus dem Menü: 1 (Solo), 2 (Duo) oder 4 (Squad); alles andere = Solo
 export const sanitizeTeam = sanitizeTeamSize;
@@ -57,7 +58,8 @@ function finiteOr(v, fallback) {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
-// Eingabepaket { s: seq, k: Tastenbits, y: yaw, p: pitch, w: Waffenslot, v: Ansichtszeit }
+// Eingabepaket { s: seq, k: Tastenbits, y: yaw, p: pitch, w: Waffenslot, v: Ansichtszeit, h: Heil-Item }
+// h = 1 Verband, 2 Medikit, 3 Schildtrank (einmalige Anfrage wie w), sonst 0
 // v = Serverzeit, zu der der Client die Gegner gerade darstellt (für den Lag-Ausgleich; der Raum begrenzt sie)
 export function sanitizeInput(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -69,7 +71,8 @@ export function sanitizeInput(raw) {
   const p = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, finiteOr(raw.p, 0)));
   const w = Number.isInteger(raw.w) && raw.w >= 0 && raw.w <= MAX_WEAPON_SLOTS ? raw.w : -1;
   const v = typeof raw.v === 'number' && Number.isFinite(raw.v) && raw.v >= 0 ? raw.v : null;
-  return { s, k, y, p, w, v };
+  const h = Number.isInteger(raw.h) && raw.h >= 1 && raw.h <= HEAL_KINDS.length ? raw.h : 0;
+  return { s, k, y, p, w, v, h };
 }
 
 // Gesammelte Eingaben (eine Nachricht pro Bild): höchstens INPUT_BATCH_LIMIT, ungültige fallen weg

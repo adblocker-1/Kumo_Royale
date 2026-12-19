@@ -1,6 +1,7 @@
 import { addDistrict } from './districts.js';
 import { getMap } from './maps.js';
-import { buildCity, cityHeight } from './city.js';
+import { buildCity, cityHeight, STREET_LINES, streetWidth, RIVER, riverZ, RAIL, PARK } from './city.js';
+import { BREAKABLE } from './gear.js';
 // Prozedurale Arena, Kollision, Bewegung und Strahltests.
 // Diese Datei wird unverändert von Server (maßgebliche Simulation) und Client
 // (Vorhersage, Kamera, Darstellung) verwendet.
@@ -451,10 +452,12 @@ export function createWorld(seed, mapId) {
     grid: new Map(),
     _stamp: 0,
     _query: [],
+    breakables: [], // zerstörbare Holzdeckung (shared/gear.js BREAKABLE), Index = ID
   };
+  let placer;
   if (map.kind === 'city') {
     world.heightAt = (x, z) => cityHeight(world, x, z);
-    const placer = createPlacer(world);
+    placer = createPlacer(world);
     for (const site of world.districts) {
       placer.occupy(site.x, site.z, 22);
       addDistrict(world, site);
@@ -464,7 +467,7 @@ export function createWorld(seed, mapId) {
     world.heightAt = (x, z) => terrainHeight(world, x, z);
     const sites = hotspotSites(world);
     world.hills = createHills(world, sites);
-    const placer = createPlacer(world);
+    placer = createPlacer(world);
 
     placePlaza(placer);
     for (const site of world.districts) {
@@ -480,6 +483,8 @@ export function createWorld(seed, mapId) {
     placeOpenLootAndFlowers(world, rand);
     placeGroves(placer);
   }
+  // Eigener Zufallsstrom: Gebäude, Beute und Fahrzeuge eines Seeds bleiben wie vor 1.42.0
+  placeBreakables(placer, mulberry32(world.seed ^ 0xb4e4c0));
   buildGrid(world);
 
   // Beutepunkte bereinigen: nicht in Hindernissen, innerhalb der Arena
@@ -537,6 +542,163 @@ export const HILL_VAR = 3.8;
 
 function cellKey(cx, cz) {
   return cx * 4096 + cz;
+}
+
+// Zellen des Rasters, die ein Hindernis überdeckt
+function forCells(c, fn) {
+  const ex = c.t === 'b' ? c.hx : c.r;
+  const ez = c.t === 'b' ? c.hz : c.r;
+  const x0 = Math.floor((c.x - ex + GRID_OFFSET) / CELL);
+  const x1 = Math.floor((c.x + ex + GRID_OFFSET) / CELL);
+  const z0 = Math.floor((c.z - ez + GRID_OFFSET) / CELL);
+  const z1 = Math.floor((c.z + ez + GRID_OFFSET) / CELL);
+  for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) fn(cellKey(cx, cz));
+}
+
+// Hindernis während der Partie hinzufügen (gelandete Versorgungskiste) bzw. entfernen (zerstörte Holzdeckung)
+export function addCollider(world, c) {
+  world.colliders.push(c);
+  forCells(c, (k) => {
+    let list = world.grid.get(k);
+    if (!list) world.grid.set(k, (list = []));
+    list.push(c);
+  });
+  return c;
+}
+
+export function removeCollider(world, c) {
+  const i = world.colliders.indexOf(c);
+  if (i < 0) return false;
+  world.colliders.splice(i, 1);
+  forCells(c, (k) => {
+    const list = world.grid.get(k);
+    if (!list) return;
+    const j = list.indexOf(c);
+    if (j >= 0) list.splice(j, 1);
+  });
+  return true;
+}
+
+// Zerstörbares Holzteil entfernen (Server und Client gleich); liefert false, wenn es schon kaputt war
+export function breakBreakable(world, id) {
+  const b = world.breakables[id];
+  if (!b || b.broken) return false;
+  b.broken = true;
+  b.hp = 0;
+  removeCollider(world, b.c);
+  return true;
+}
+
+// ---------- Zerstörbare Holzdeckung ----------
+// Lattenzäune und Bretterwände auf den Talkarten, Bauzäune und Parkzäune in Tokio. Jedes Teilstück ist
+// ein eigenes Hindernis mit Lebenspunkten (Index in world.breakables = ID für Server und Client).
+function addBreakable(placer, type, x, z, alongX) {
+  const { world } = placer;
+  const B = BREAKABLE[type];
+  const hx = alongX ? B.len / 2 : B.thick / 2;
+  const hz = alongX ? B.thick / 2 : B.len / 2;
+  const y0 = Math.min(world.heightAt(x, z), world.heightAt(x - hx, z - hz), world.heightAt(x + hx, z + hz)) - 0.35;
+  const id = world.breakables.length;
+  const c = { t: 'b', x, z, hx, hz, h: B.h + 0.35, y0, type: 'wood', brk: id };
+  world.colliders.push(c);
+  world.breakables.push({ id, type, x, z, hx, hz, h: c.h, y0, alongX, hp: B.hp, broken: false, c });
+}
+
+// Reihe aus n Teilstücken ab (x, z) in Richtung alongX
+function breakableRow(placer, type, x, z, n, alongX) {
+  const L = BREAKABLE[type].len;
+  for (let i = 0; i < n; i++) {
+    const o = (i - (n - 1) / 2) * L;
+    addBreakable(placer, type, alongX ? x + o : x, alongX ? z : z + o, alongX);
+  }
+}
+
+function placeBreakables(placer, rand) {
+  const { world, isFree, occupy, isDry } = placer;
+  const cfg = world.map.breakables;
+  if (!cfg) return;
+  const H = world.half;
+  if (world.map.kind === 'city') {
+    placeCityBarriers(placer, rand, cfg);
+    return;
+  }
+  // Lattenzäune: gerade Reihen aus 3–5 Teilen, manchmal mit einem Knick (L-Form)
+  scatter(cfg.fences || 0, 20, () => {
+    const n = randInt(rand, 3, 5);
+    const L = n * BREAKABLE.fence.len;
+    const x = randRange(rand, -H + 15, H - 15);
+    const z = randRange(rand, -H + 15, H - 15);
+    if (Math.hypot(x, z) < 20 || !isFree(x, z, L / 2 + 1.5) || !isDry(x, z, L / 2)) return false;
+    occupy(x, z, L / 2 + 1.5);
+    const alongX = rand() < 0.5;
+    breakableRow(placer, 'fence', x, z, n, alongX);
+    if (rand() < 0.4) {
+      // Knick: 2 Teile quer am Ende
+      const s = rand() < 0.5 ? -1 : 1;
+      const m = 2;
+      const end = (L / 2) * (rand() < 0.5 ? -1 : 1);
+      const off = (m * BREAKABLE.fence.len) / 2 + BREAKABLE.fence.thick;
+      const ex = alongX ? x + end : x + s * off;
+      const ez = alongX ? z + s * off : z + end;
+      if (isFree(ex, ez, 1) && isDry(ex, ez, 1)) breakableRow(placer, 'fence', ex, ez, m, !alongX);
+    }
+    return true;
+  });
+  // Bretterwände: einzeln, zu zweit nebeneinander oder als Ecke
+  scatter(cfg.planks || 0, 20, () => {
+    const x = randRange(rand, -H + 12, H - 12);
+    const z = randRange(rand, -H + 12, H - 12);
+    if (Math.hypot(x, z) < 20 || !isFree(x, z, 3.6) || !isDry(x, z, 2.6)) return false;
+    occupy(x, z, 3.6);
+    const alongX = rand() < 0.5;
+    const v = randInt(rand, 0, 2);
+    const L = BREAKABLE.planks.len;
+    if (v === 0) breakableRow(placer, 'planks', x, z, 1, alongX);
+    else if (v === 1) breakableRow(placer, 'planks', x, z, 2, alongX);
+    else {
+      breakableRow(placer, 'planks', x, z, 1, alongX);
+      const s = rand() < 0.5 ? -1 : 1;
+      const off = L / 2 + BREAKABLE.planks.thick / 2;
+      addBreakable(placer, 'planks', alongX ? x + s * off : x + L / 2 - 0.1, alongX ? z + L / 2 - 0.1 : z + s * off, !alongX);
+    }
+    world.lootSpots.push({ x: alongX ? x : x + 1.4, z: alongX ? z + 1.4 : z, kind: 'crate' });
+    return true;
+  });
+}
+
+// Tokio: hölzerne Bauzäune am Fahrbahnrand (Deckung auf den Straßen) und Holzzäune im Schreinpark
+function placeCityBarriers(placer, rand, cfg) {
+  const { world, isFree, occupy } = placer;
+  const H = world.half;
+  scatter(cfg.barriers || 0, 30, () => {
+    const line = STREET_LINES[randInt(rand, 0, STREET_LINES.length - 1)];
+    const axis = rand() < 0.5 ? 0 : 1; // 0: Straße entlang z bei x = line; 1: entlang x bei z = line
+    if (axis === 0 && Math.abs(line - RAIL.x) < 1) return false;
+    const t = randRange(rand, -H + 20, H - 20);
+    if (STREET_LINES.some((l) => Math.abs(l - t) < streetWidth(l) / 2 + 8)) return false; // Kreuzungen frei
+    const w = streetWidth(line) / 2;
+    const off = randRange(rand, -(w - 2.2), w - 2.2);
+    const x = axis === 0 ? line + off : t;
+    const z = axis === 0 ? t : line + off;
+    if (Math.abs(z - riverZ(x)) < RIVER.half + RIVER.bank + 6) return false;
+    if (x > PARK.x0 - 4 && x < PARK.x1 + 4 && z > PARK.z0 - 4 && z < PARK.z1 + 4) return false;
+    const n = randInt(rand, 2, 3);
+    const L = n * BREAKABLE.barrier.len;
+    if (!isFree(x, z, L / 2 + 1)) return false;
+    occupy(x, z, L / 2 + 1);
+    breakableRow(placer, 'barrier', x, z, n, axis === 1);
+    return true;
+  });
+  scatter(cfg.fences || 0, 30, () => {
+    const x = randRange(rand, PARK.x0 + 10, PARK.x1 - 10);
+    const z = randRange(rand, PARK.z0 + 10, PARK.z1 - 10);
+    const n = randInt(rand, 3, 4);
+    const L = n * BREAKABLE.fence.len;
+    if (!isFree(x, z, L / 2 + 1.5) || world.heightAt(x, z) < WATER_LEVEL + 0.3) return false;
+    occupy(x, z, L / 2 + 1.5);
+    breakableRow(placer, 'fence', x, z, n, rand() < 0.5);
+    return true;
+  });
 }
 
 export function buildGrid(world) {
@@ -1139,6 +1301,7 @@ function raycastGrid(world, ox, oy, oz, dx, dy, dz, maxDist, best) {
   // Ein Treffer bei t liegt in einem Feld, das der Strahl spätestens bei t betritt – daher exakt
   // dasselbe Ergebnis wie ein Test gegen alle Hindernisse.
   const stamp = ++world._stamp;
+  world.rayHit = null; // getroffenes Hindernis (für zerstörbare Holzdeckung), null = Gelände oder nichts
   let cx = Math.floor((ox + GRID_OFFSET) / CELL);
   let cz = Math.floor((oz + GRID_OFFSET) / CELL);
   const stepX = dx > 0 ? 1 : -1;
@@ -1157,7 +1320,10 @@ function raycastGrid(world, ox, oy, oz, dx, dy, dz, maxDist, best) {
         const t = c.t === 'b'
           ? rayBox(ox, oy, oz, dx, dy, dz, c.x - c.hx, c.y0, c.z - c.hz, c.x + c.hx, c.y0 + c.h, c.z + c.hz)
           : rayCylinder(ox, oy, oz, dx, dy, dz, c.x, c.z, c.r, c.y0, c.y0 + c.h);
-        if (t < best) best = t;
+        if (t < best) {
+          best = t;
+          world.rayHit = c;
+        }
       }
     }
     if (tMaxX < tMaxZ) {
@@ -1170,7 +1336,11 @@ function raycastGrid(world, ox, oy, oz, dx, dy, dz, maxDist, best) {
       cz += stepZ;
     }
   }
-  return best <= maxDist ? best : Infinity;
+  if (best > maxDist) {
+    world.rayHit = null;
+    return Infinity;
+  }
+  return best;
 }
 
 // Referenz ohne Raster (für Tests): jedes Hindernis einzeln prüfen

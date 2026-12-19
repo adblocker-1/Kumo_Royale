@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CHARACTERS, characterStats, characterTraits, MAX_WEAPON_SLOTS } from '../shared/characters.js';
-import { KEY, TICK_DT, SPRINT_SPEED, JUMP_SPEED, MEDKIT_HEAL } from '../shared/constants.js';
+import { KEY, TICK_DT, SPRINT_SPEED, JUMP_SPEED } from '../shared/constants.js';
+import { HEALS } from '../shared/gear.js';
 import { stepPlayer } from '../shared/world.js';
 import { Room } from '../server/game/Room.js';
 import { sanitizeInput } from '../server/game/validation.js';
@@ -73,11 +74,16 @@ test('Server: Lebenspunkte, Heilung und Waffenplätze je Figur', () => {
   room.applyInput(yuna, inp, TICK_DT);
   assert.equal(yuna.active, 3);
 
-  // Heilung endet bei den maximalen Lebenspunkten der Figur
-  yuna.hp = 100 - MEDKIT_HEAL / 2;
-  room.addLoot({ t: 'medkit', x: yuna.x, z: yuna.z });
+  // Heilung endet bei den maximalen Lebenspunkten der Figur (Verband benutzen: Eingabe h = 1)
+  yuna.hp = 100 - HEALS.bandage.heal / 2;
+  room.addLoot({ t: 'bandage', x: yuna.x, z: yuna.z });
   room.autoPickups();
+  assert.equal(yuna.heals[0], HEALS.bandage.pickup);
+  let seq = 2;
+  room.applyInput(yuna, sanitizeInput({ s: seq++, k: 0, y: 0, p: 0, w: -1, h: 1 }), TICK_DT);
+  for (let i = 0; i < Math.ceil(HEALS.bandage.time / TICK_DT) + 1; i++) room.applyInput(yuna, sanitizeInput({ s: seq++, k: 0, y: 0, p: 0, w: -1 }), TICK_DT);
   assert.equal(yuna.hp, 100);
+  assert.equal(yuna.heals[0], HEALS.bandage.pickup - 1);
 });
 
 test('Server: Ren trifft mit der Klinge härter', () => {
